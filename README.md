@@ -67,6 +67,17 @@ The coach no longer waits for objectives or kills. Every tick (1.5s) it recomput
 | **Gank danger** | Danger level for your lane plus a threat % for every lane, based on travel time from his last-seen spot. Urgent voice warning when it turns HIGH. | All of the above |
 | **Gank danger timeline** | Upcoming windows: level-3 gank (2:15–2:50), full-clear gank (3:00–3:55, side predicted from where he started), "Viego can reach mid at 9:58", "back on the map after respawn", "likely near Dragon setup". | Standard clear timings, objective timers, sightings |
 
+### Round 2: prep, recalls, vision, jungling, summoners, smarter AI
+
+| Feature | What it does |
+| :--- | :--- |
+| **Matchup prep (champ select)** | Reads champ select from the League client's local API (lockfile in your League folder; set it in Settings if League isn't in `C:\Riot Games\League of Legends`). Shows a lane plan, both sides' power spikes and the enemy jungler's likely first clear / gank timing. Refined at game start with exact lane opponents. With a Gemini key the AI writes the matchup-specific plan and team win condition. |
+| **Recall timing coach** | Knows your next real item from Data Dragon build paths: "finish Luden's now (1,550g)", "Blasting Wand is affordable", "you've had Luden's money for 45s, crash and back", and blocks recalls that would miss an objective. Drives the `CRASH & RECALL` wave call. |
+| **Vision reminders** | "Ward your river now" right before a likely gank window, objective-entrance wards at ~60s, Control Ward reminders, trinket swaps (support quest done → Oracle Lens, jungler mid-game → Oracle Lens), and a shopping reminder while you're dead. |
+| **Jungle coach** (role = Jungle) | Gank score per lane from level/gold leads, enemy Flash (your marks), enemy laner dead/just recalled, counter-gank risk from the enemy jungler's position and objectives on that side; plus counter-jungle calls ("he's top side: invade his botside camps"), scuttle at 3:30 and objective setup. The Live Client API doesn't expose enemy HP or minion positions, so those aren't part of the score. |
+| **Enemy summoner spells** | Click a chip (or say/type "mid flash", "adc no flash", "syndra tp") when you see a spell used. RiftComms times the cooldown (Lucidity boots included), calls "Syndra Flash down, back at 14:12, look for the all-in", tells junglers who to gank, and calls when it's back up. **Riot explicitly bans enemy cooldown tracking apps.** |
+| **AI strategic reads** | Gemini now does judgment work instead of rewording timers: after towers, dragons, barons, heralds, aces and every ~2.5 min it re-plans the game (win condition, next 90 seconds, focus, biggest risk) using all the coach data, and only speaks when the plan is genuinely new. Time-critical calls stay instant and rule-based. |
+
 Settings → **Proactive coach** lets you turn it off, force your role (Auto-detect only works in draft queues), and enable **Ranked-safe mode** (mutes automatic voice calls and wave/danger directives but keeps timers and jungler sightings).
 
 Try it in the Simulator: the scripted Viego starts bot side, stops farming before ganks, kills top at 10:00 and shows up on the "minimap" several times.
@@ -75,7 +86,8 @@ Try it in the Simulator: the scripted Viego starts bot side, stops farming befor
 
 - **Vanguard:** zero memory reading, zero DLL injection, zero DirectX hooks, zero input automation. Data comes from Riot's official local endpoint (`https://127.0.0.1:2999/liveclientdata/allgamedata`), Riot's public Data Dragon CDN (champion icons) and standard Windows window/screen capture (the same API class OBS and Discord use). None of this is what Vanguard detects as cheating.
 - **Riot's third-party app policy is a separate question.** Riot's rules prohibit apps that "dictate player action based on the current game state" and that "draw conclusions for you during gameplay". Live wave calls and gank warnings fall into that category, so using them in ranked is against the policy and carries a risk to your account (Riot can act on "unauthorized services"). Fully within the rules: Practice Tool, replays, and reviewing games afterwards. **Ranked-safe mode** is there if you want to mute the directive parts per game.
-- Never track enemy summoner spell or ultimate cooldowns with this app; Riot explicitly bans that and RiftComms does not do it.
+- Enemy summoner spell timers (manual marks) are explicitly banned by Riot's policy; they are included at the owner's request. Enemy ultimate cooldowns are not tracked.
+- The League client (LCU) is only read for champ select champions, positions and your own spells; no player names are read.
 
 ## Quick Start (Windows)
 

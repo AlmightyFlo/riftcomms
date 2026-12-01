@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.coach_service import CoachService
 from backend.config import settings
 from backend.minimap_capture import list_monitors
-from backend.models import AskCoachRequest, CalloutMessage, PublicConfig, RuntimeConfigPatch
+from backend.models import AskCoachRequest, CalloutMessage, MarkSpellRequest, PublicConfig, RuntimeConfigPatch
 
 logging.basicConfig(
     level=logging.INFO,
@@ -103,6 +103,19 @@ async def manual_macro_check():
     if result is None:
         raise HTTPException(status_code=400, detail="No active match or simulator running.")
     return result
+
+
+@app.post("/api/spells/mark")
+async def mark_spell(req: MarkSpellRequest):
+    result = await coach_service.mark_enemy_spell(req.champion, req.spell)
+    if result is None:
+        raise HTTPException(status_code=400, detail="No active match or unknown champion.")
+    return result
+
+
+@app.get("/api/lcu-status")
+async def lcu_status() -> dict[str, object]:
+    return {"status": coach_service.lcu.status, "prep": coach_service.prep.model_dump()}
 
 
 @app.post("/api/simulator/reset")

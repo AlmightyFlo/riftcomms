@@ -99,6 +99,7 @@ class MacroEngine:
             scores = p.get("scores") or {}
             items_raw = p.get("items") or []
             item_names = [str(it.get("displayName")) for it in items_raw if it.get("displayName")]
+            item_ids = [int(it.get("itemID") or 0) for it in items_raw if it.get("itemID")]
             completed_items = [
                 str(it.get("displayName"))
                 for it in items_raw
@@ -127,6 +128,7 @@ class MacroEngine:
                 is_dead=bool(p.get("isDead") or False),
                 respawn_timer=float(p.get("respawnTimer") or 0.0),
                 items=item_names,
+                item_ids=item_ids,
                 completed_items=completed_items,
                 item_gold_value=item_gold,
                 summoner_spells=spells,

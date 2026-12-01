@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from backend.models import GameStateSnapshot, PlayerSnapshot, WaveAdvice
+from backend.models import GameStateSnapshot, JungleCoach, PlayerSnapshot, RecallAdvice, WaveAdvice
 
 PLATES_END = 840
 LANE_OBJECTIVES = {"TOP": ("grubs", "herald", "baron"), "MID": ("dragon", "grubs", "herald", "baron"), "BOT": ("dragon",)}
@@ -30,6 +30,9 @@ class LaneContext:
     jungler_name: str = "their jungler"
     jungler_dead: bool = False
     jungler_visible_far: bool = False
+    recall: RecallAdvice | None = None
+    opponents_no_flash: list[str] = field(default_factory=list)
+    jungle: JungleCoach | None = None
 
 
 def _fmt_secs(s: float) -> str:
@@ -69,7 +72,15 @@ def advise(snapshot: GameStateSnapshot, ctx: LaneContext) -> WaveAdvice:
     n_opp = max(1, len(ctx.opponents))
     opp_gone = len(ctx.opponents_dead) + len(ctx.opponents_in_base)
     lane_free = ctx.opponents and opp_gone >= n_opp
-    needs_reset = gold >= 1300 or hp < 35 or (gold >= 1000 and hp < 50)
+    if ctx.recall is not None:
+        needs_reset = ctx.recall.verdict in ("RECALL_AFTER_WAVE", "RECALL_NOW", "OVERSTAYING")
+    else:
+        needs_reset = gold >= 1300 or hp < 35 or (gold >= 1000 and hp < 50)
+    ward_note = (
+        " Grab a Control Ward."
+        if ctx.recall is not None and not ctx.recall.has_control_ward and gold >= 900
+        else ""
+    )
 
     # 1. Opponent dead or in base: free lane
     if lane_free:
@@ -77,7 +88,7 @@ def advise(snapshot: GameStateSnapshot, ctx: LaneContext) -> WaveAdvice:
         state = "dead" if ctx.opponents_dead else "in base"
         reasons.append(f"{who} {state}: nobody can contest the wave.")
         if needs_reset:
-            reasons.append(f"You have {gold}g and {hp}% HP, so crash then recall and you lose nothing.")
+            reasons.append(f"You have {gold}g and {hp}% HP, so crash then recall and you lose nothing.{ward_note}")
             return WaveAdvice(action="CRASH_RECALL", headline="Crash the wave into their tower, then recall", reasons=reasons, lane=lane)
         if laning:
             reasons.append("Plates are still up until 14:00. Take one while the lane is empty.")
@@ -93,9 +104,19 @@ def advise(snapshot: GameStateSnapshot, ctx: LaneContext) -> WaveAdvice:
             reasons.append(f"You are at {hp}% HP.")
         return WaveAdvice(action="FREEZE", headline="Don't push. Let the wave come to you near your tower", reasons=reasons, lane=lane)
 
+    # 2b. Lane opponent has no Flash (from your marks)
+    if ctx.opponents_no_flash and ctx.gold_diff >= -300 and ctx.threat < 55 and hp >= 50:
+        reasons.append(f"{', '.join(ctx.opponents_no_flash)} has no Flash, so they can't escape your engage.")
+        return WaveAdvice(action="PUSH", headline=f"{ctx.opponents_no_flash[0]} no Flash: push and look for the all-in", reasons=reasons, lane=lane)
+
     # 3. Need to reset
     if needs_reset:
-        reasons.append(f"{gold}g unspent at {hp}% HP. Your items win the next fight, not the extra CS.")
+        if ctx.recall is not None and ctx.recall.reasons:
+            reasons.extend(ctx.recall.reasons[:2])
+        else:
+            reasons.append(f"{gold}g unspent at {hp}% HP. Your items win the next fight, not the extra CS.")
+        if ward_note:
+            reasons.append(ward_note.strip())
         if soon_obj and (soon_obj.seconds_remaining or 0) < 38:
             reasons.append(f"{soon_obj.name} is in {soon_obj.seconds_remaining}s, which is too late to recall. Stay and help first.")
             return WaveAdvice(action="ROTATE", headline=f"Crash the wave and move to {soon_obj.name}", reasons=reasons, lane=lane)
@@ -103,7 +124,8 @@ def advise(snapshot: GameStateSnapshot, ctx: LaneContext) -> WaveAdvice:
             reasons.append("The next wave has a cannon. Stack it so it crashes big, then recall.")
             return WaveAdvice(action="CRASH_RECALL", headline="Slow push into the cannon wave, crash it, recall", reasons=reasons, lane=lane)
         reasons.append("Crash it so the wave bounces back to you while you shop.")
-        return WaveAdvice(action="CRASH_RECALL", headline="Crash this wave and recall", reasons=reasons, lane=lane)
+        headline = ctx.recall.headline if ctx.recall is not None and ctx.recall.headline else "Crash this wave and recall"
+        return WaveAdvice(action="CRASH_RECALL", headline=headline, reasons=reasons, lane=lane)
 
     # 4. Objective on your side soon: build push timing for priority
     if soon_obj:
@@ -142,6 +164,20 @@ def advise(snapshot: GameStateSnapshot, ctx: LaneContext) -> WaveAdvice:
 
 def _jungle_advice(snapshot: GameStateSnapshot, ctx: LaneContext) -> WaveAdvice:
     reasons: list[str] = []
+    jc = ctx.jungle
+    if jc is not None:
+        best = jc.gank_targets[0] if jc.gank_targets else None
+        if jc.objective_plan and any(
+            o.seconds_remaining is not None and 0 < o.seconds_remaining <= 50 and o.key in ("dragon", "grubs", "herald", "baron")
+            for o in snapshot.objectives
+        ):
+            return WaveAdvice(action="ROTATE", headline=jc.objective_plan.split(": ")[0] + ": set up now", reasons=[jc.objective_plan], lane="JUNGLE")
+        if best and best.verdict == "GANK":
+            return WaveAdvice(action="ROTATE", headline=f"Gank {best.lane.lower()} now", reasons=best.reasons, lane="JUNGLE")
+        if jc.counter_jungle:
+            return WaveAdvice(action="ROTATE", headline=jc.counter_jungle.split(": ")[-1].strip().capitalize(), reasons=[jc.counter_jungle], lane="JUNGLE")
+        if jc.objective_plan:
+            return WaveAdvice(action="HOLD", headline=jc.objective_plan.split(": ")[0], reasons=[jc.objective_plan], lane="JUNGLE")
     strong = snapshot.strong_side.split(" ")[0] if snapshot.strong_side != "EVEN" else ""
     if ctx.jungler_dead:
         reasons.append(f"{ctx.jungler_name} is dead, so no Smite to contest.")

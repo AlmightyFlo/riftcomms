@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from backend.macro_engine import format_clock
 from backend.map_state import get_role_macro_rules
-from backend.models import GameStateSnapshot, PlayerStyle, TriggerEvent
+from backend.models import GamePlan, GameStateSnapshot, MatchupPrep, PlayerStyle, TriggerEvent
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +183,9 @@ def _coach_summary(snapshot: GameStateSnapshot) -> dict[str, Any]:
         "next_danger_windows": [
             f"{format_clock(w.start)}-{format_clock(w.end)} {w.label}" for w in c.danger_windows[:3]
         ],
+        "recall": f"{c.recall.verdict}: {c.recall.headline}",
+        "enemy_spells_down": [f"{sp.champion} {sp.spell} ({sp.seconds_left}s)" for sp in c.spells if not sp.up],
+        "jungle_gank_targets": [f"{g.lane} {g.score} {g.verdict}: {'; '.join(g.reasons)}" for g in (c.jungle.gank_targets if c.jungle else [])],
     }
 
 
@@ -427,6 +430,52 @@ def deterministic_fallback_callout(
     return trigger.summary, "Live macro trigger."
 
 
+class AIMatchupPrep(BaseModel):
+    headline: str = Field(description="One line: the matchup and the single most important thing to respect.")
+    lane_plan: list[str] = Field(description="3 concrete laning instructions for THIS matchup (levels, trading windows, wave states). Max 18 words each.")
+    power_spikes: list[str] = Field(description="2-3 power spikes for you and the opponent with what to do at each. Max 18 words each.")
+    jungle_threat: list[str] = Field(description="2-3 lines on the enemy jungler: likely start/first gank timing and how to play around it. Max 18 words each.")
+    win_condition: str = Field(description="One sentence: how this team comp wins the game.")
+
+
+class AIGamePlan(BaseModel):
+    win_condition: str = Field(description="How we win from THIS state (one sentence, concrete).")
+    next_90s: str = Field(description="Spoken plan for the next 90 seconds, <=16 words, plain English.")
+    focus: str = Field(description="Which lane/side/objective to play around and why, one sentence.")
+    risk: str = Field(description="The single biggest thing that could lose us the game right now, one sentence.")
+    speak: bool = Field(description="True only if the next_90s plan is a genuinely new, important call worth interrupting the player.")
+
+
+PREP_SYSTEM = """You are a Challenger League of Legends coach preparing a player in champ select / loading screen.
+Be specific to the exact champions given: real trading patterns, level 2/3/6 spikes, item spikes, the enemy jungler's typical first clear and gank timing.
+No generic advice. If unsure about a champion, say what to watch instead of inventing mechanics."""
+
+PLAN_SYSTEM = """You are a Challenger League of Legends shotcaller doing a strategic read of the whole game.
+You get full live telemetry plus deterministic coach data (wave call, jungler intel, recall advice, gank targets).
+Your job is judgment the rules engine cannot do: weigh team comps, item spikes, map state and timers into a win condition and the next 90 seconds.
+Never contradict hard facts (dead players, timers). Never repeat generic advice. Set speak=false if your plan is the same as before or obvious."""
+
+
+def offline_game_plan(snapshot: GameStateSnapshot, trigger: str) -> GamePlan:
+    c = snapshot.coach
+    gold_diff = snapshot.ally_team_item_gold - snapshot.enemy_team_item_gold
+    upcoming = sorted(
+        (o for o in snapshot.objectives if o.status != "expired" and o.seconds_remaining is not None and o.seconds_remaining > 0 and o.key in ("dragon", "baron", "herald", "grubs")),
+        key=lambda o: o.seconds_remaining or 0,
+    )
+    nxt = upcoming[0] if upcoming else None
+    if gold_diff >= 2000:
+        win = "You're ahead: group, force objectives and siege before their item spikes."
+    elif gold_diff <= -2000:
+        win = "You're behind: farm safely, defend under towers and wait for picks or their mistakes."
+    else:
+        win = f"Even game: play around your strong side ({snapshot.strong_side}) and the next objective."
+    plan = c.wave.headline or (f"Set up for {nxt.name}" if nxt else "Farm and track their jungler")
+    focus = f"{nxt.name} in {format_clock(nxt.seconds_remaining or 0)}" if nxt else "Side lanes and vision"
+    risk = f"Weak side {snapshot.weak_side} getting dove" if snapshot.weak_side != "EVEN" else "Getting caught without vision"
+    return GamePlan(game_time=snapshot.game_time, win_condition=win, next_90s=plan, focus=focus, risk=risk, source="offline", trigger=trigger)
+
+
 class GeminiShotcaller:
     """Primary AI provider using Google Gemini 3.8 Flash (structured JSON + dual-frame vision)."""
 
@@ -595,6 +644,99 @@ class GeminiShotcaller:
         )
         raw_text = str(response.text or "").strip()
         return StructuredCalloutResult.model_validate_json(raw_text)
+
+    def _structured_sync(self, system: str, prompt: str, schema: type[BaseModel], max_tokens: int = 600) -> Any:
+        from google.genai import types
+
+        thinking_cfg = (
+            types.ThinkingConfig(thinking_budget=0)
+            if "2.5" in self.model
+            else types.ThinkingConfig(thinking_level="medium")
+        )
+        config = types.GenerateContentConfig(
+            system_instruction=system,
+            temperature=0.3,
+            max_output_tokens=max_tokens,
+            thinking_config=thinking_cfg,
+            response_mime_type="application/json",
+            response_schema=schema,
+        )
+        response = self._client.models.generate_content(model=self.model, contents=[prompt], config=config)
+        return schema.model_validate_json(str(response.text or "").strip())
+
+    async def generate_matchup_prep(self, base: MatchupPrep) -> MatchupPrep:
+        """AI matchup plan; returns `base` (rule-based) if no key or on error."""
+        if not self._client:
+            return base
+        ctx = {
+            "phase": base.phase,
+            "you": f"{base.my_champion} ({base.my_role})",
+            "allies": base.allies,
+            "enemies": base.enemies,
+            "lane_opponent": base.lane_opponent or "unknown yet",
+            "enemy_jungler": base.enemy_jungler or "unknown",
+            "rule_based_hints": base.lane_plan + base.power_spikes + base.jungle_threat,
+        }
+        try:
+            res: AIMatchupPrep = await asyncio.to_thread(
+                self._structured_sync, PREP_SYSTEM, f"MATCHUP={json.dumps(ctx)}", AIMatchupPrep, 700
+            )
+            self.last_error = None
+            return base.model_copy(
+                update={
+                    "headline": res.headline,
+                    "lane_plan": res.lane_plan[:4],
+                    "power_spikes": res.power_spikes[:3],
+                    "jungle_threat": res.jungle_threat[:3],
+                    "win_condition": res.win_condition,
+                    "source": f"gemini:{self.model}",
+                }
+            )
+        except Exception as exc:
+            self.last_error = str(exc)
+            logger.warning("Gemini matchup prep failed: %s", exc)
+            return base
+
+    async def generate_game_plan(
+        self,
+        snapshot: GameStateSnapshot,
+        player_style: PlayerStyle,
+        trigger: str,
+        previous: GamePlan | None,
+        prep: MatchupPrep | None,
+    ) -> tuple[GamePlan, bool]:
+        """Returns (plan, should_speak)."""
+        if not self._client:
+            return offline_game_plan(snapshot, trigger), False
+        state = build_compact_state_dict(snapshot, player_style)
+        state["team_comps"] = {
+            "allies": [p.champion for p in snapshot.players if p.team == snapshot.active_team],
+            "enemies": [p.champion for p in snapshot.players if p.team != snapshot.active_team],
+        }
+        if prep and prep.win_condition:
+            state["pregame_win_condition"] = prep.win_condition
+        prompt = (
+            f"LIVE_STATE={json.dumps(state, separators=(',', ':'))}\n"
+            f"WHY_NOW=\"{trigger}\"\n"
+            f"PREVIOUS_PLAN={json.dumps(previous.model_dump() if previous else None)}"
+        )
+        try:
+            res: AIGamePlan = await asyncio.to_thread(self._structured_sync, PLAN_SYSTEM, prompt, AIGamePlan, 500)
+            self.last_error = None
+            plan = GamePlan(
+                game_time=snapshot.game_time,
+                win_condition=res.win_condition,
+                next_90s=" ".join(res.next_90s.replace("*", "").split()),
+                focus=res.focus,
+                risk=res.risk,
+                source=f"gemini:{self.model}",
+                trigger=trigger,
+            )
+            return plan, bool(res.speak)
+        except Exception as exc:
+            self.last_error = str(exc)
+            logger.warning("Gemini game plan failed: %s", exc)
+            return offline_game_plan(snapshot, trigger), False
 
     async def list_models(self) -> list[dict[str, str]]:
         """Lists live Gemini text/multimodal models from the user's API key if configured."""

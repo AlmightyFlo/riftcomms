@@ -52,6 +52,74 @@ export interface WaveAdvice {
   lane: string;
 }
 
+export interface EnemySpellState {
+  champion: string;
+  position: string;
+  spell: string;
+  ready_at: number | null;
+  seconds_left: number;
+  up: boolean;
+}
+
+export interface RecallAdvice {
+  verdict: "STAY" | "RECALL_AFTER_WAVE" | "RECALL_NOW" | "OVERSTAYING";
+  headline: string;
+  reasons: string[];
+  gold: number;
+  target_item: string;
+  remaining_cost: number;
+  best_buy: string;
+  best_buy_cost: number;
+  value: number;
+  has_control_ward: boolean;
+}
+
+export interface VisionTip {
+  key: string;
+  text: string;
+  priority: "low" | "medium" | "high";
+}
+
+export interface GankTarget {
+  lane: string;
+  score: number;
+  verdict: "GANK" | "MAYBE" | "AVOID";
+  reasons: string[];
+}
+
+export interface JungleCoach {
+  gank_targets: GankTarget[];
+  counter_jungle: string;
+  objective_plan: string;
+  path_hint: string;
+}
+
+export interface MatchupPrep {
+  phase: "none" | "champ_select" | "in_game";
+  my_champion: string;
+  my_role: string;
+  allies: string[];
+  enemies: string[];
+  lane_opponent: string;
+  enemy_jungler: string;
+  headline: string;
+  lane_plan: string[];
+  power_spikes: string[];
+  jungle_threat: string[];
+  win_condition: string;
+  source: string;
+}
+
+export interface GamePlan {
+  game_time: number;
+  win_condition: string;
+  next_90s: string;
+  focus: string;
+  risk: string;
+  source: string;
+  trigger: string;
+}
+
 export interface CoachState {
   enabled: boolean;
   ranked_safe: boolean;
@@ -64,6 +132,10 @@ export interface CoachState {
   danger_windows: DangerWindow[];
   minimap_markers: MinimapMarker[];
   minimap_tracking: boolean;
+  recall: RecallAdvice;
+  vision: VisionTip[];
+  jungle: JungleCoach | null;
+  spells: EnemySpellState[];
 }
 
 export interface PlayerSnapshot {
@@ -81,6 +153,7 @@ export interface PlayerSnapshot {
   is_dead: boolean;
   respawn_timer: number;
   items: string[];
+  item_ids: number[];
   completed_items: string[];
   item_gold_value: number;
   summoner_spells: string[];
@@ -165,6 +238,8 @@ export interface GameStateSnapshot {
   ai_status: "live_ai" | "offline_no_key" | "api_error";
   last_ai_error: string | null;
   coach: CoachState;
+  prep: MatchupPrep;
+  game_plan: GamePlan | null;
 }
 
 export interface CalloutMessage {
@@ -200,6 +275,8 @@ export interface PublicConfig {
   minimap_region_bottom: number;
   simulator_speed: number;
   proactive_enabled: boolean;
+  league_install_path: string;
+  ai_game_plan_enabled: boolean;
   ranked_safe_mode: boolean;
   role_override: RoleOverride;
 }
@@ -221,6 +298,8 @@ export interface RuntimeConfigPatch {
   minimap_region_bottom?: number;
   simulator_speed?: number;
   proactive_enabled?: boolean;
+  league_install_path?: string;
+  ai_game_plan_enabled?: boolean;
   ranked_safe_mode?: boolean;
   role_override?: RoleOverride;
 }

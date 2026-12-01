@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     proactive_enabled: bool = Field(default=True)
     # Ranked-safe: keep passive timers/tracking on screen but mute live directive voice calls.
     ranked_safe_mode: bool = Field(default=False)
+    # League client folder (for champ select prep via the client's lockfile)
+    league_install_path: str = Field(default=r"C:\Riot Games\League of Legends")
+    # Periodic AI strategic read (needs a Gemini key)
+    ai_game_plan_enabled: bool = Field(default=True)
     role_override: Literal["AUTO", "TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"] = Field(default="AUTO")
 
 

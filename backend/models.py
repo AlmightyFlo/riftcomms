@@ -26,6 +26,7 @@ class PlayerSnapshot(BaseModel):
     is_dead: bool = False
     respawn_timer: float = 0.0
     items: list[str] = Field(default_factory=list)
+    item_ids: list[int] = Field(default_factory=list)
     completed_items: list[str] = Field(default_factory=list)
     item_gold_value: int = 0
     summoner_spells: list[str] = Field(default_factory=list)
@@ -114,6 +115,78 @@ class WaveAdvice(BaseModel):
     lane: str = ""
 
 
+class EnemySpellState(BaseModel):
+    champion: str
+    position: str = ""
+    spell: str
+    ready_at: float | None = None
+    seconds_left: int = 0
+    up: bool = True
+
+
+class RecallAdvice(BaseModel):
+    verdict: Literal["STAY", "RECALL_AFTER_WAVE", "RECALL_NOW", "OVERSTAYING"] = "STAY"
+    headline: str = ""
+    reasons: list[str] = Field(default_factory=list)
+    gold: int = 0
+    target_item: str = ""
+    remaining_cost: int = 0
+    best_buy: str = ""
+    best_buy_cost: int = 0
+    value: int = 0
+    has_control_ward: bool = False
+
+
+class VisionTip(BaseModel):
+    key: str
+    text: str
+    priority: Literal["low", "medium", "high"] = "medium"
+
+
+class GankTarget(BaseModel):
+    lane: str
+    score: int
+    verdict: Literal["GANK", "MAYBE", "AVOID"] = "MAYBE"
+    reasons: list[str] = Field(default_factory=list)
+
+
+class JungleCoach(BaseModel):
+    gank_targets: list[GankTarget] = Field(default_factory=list)
+    counter_jungle: str = ""
+    objective_plan: str = ""
+    path_hint: str = ""
+
+
+class MatchupPrep(BaseModel):
+    """Pre-game plan built in champ select (League client) or at game start."""
+
+    phase: Literal["none", "champ_select", "in_game"] = "none"
+    my_champion: str = ""
+    my_role: str = ""
+    allies: list[str] = Field(default_factory=list)
+    enemies: list[str] = Field(default_factory=list)
+    lane_opponent: str = ""
+    enemy_jungler: str = ""
+    headline: str = ""
+    lane_plan: list[str] = Field(default_factory=list)
+    power_spikes: list[str] = Field(default_factory=list)
+    jungle_threat: list[str] = Field(default_factory=list)
+    win_condition: str = ""
+    source: str = "offline"
+
+
+class GamePlan(BaseModel):
+    """Periodic AI strategic read (judgment-heavy work for the LLM)."""
+
+    game_time: float = 0.0
+    win_condition: str = ""
+    next_90s: str = ""
+    focus: str = ""
+    risk: str = ""
+    source: str = ""
+    trigger: str = ""
+
+
 class CoachState(BaseModel):
     """Proactive coaching layer: always-on decision support computed every tick."""
 
@@ -128,6 +201,10 @@ class CoachState(BaseModel):
     danger_windows: list[DangerWindow] = Field(default_factory=list)
     minimap_markers: list[MinimapMarker] = Field(default_factory=list)
     minimap_tracking: bool = False
+    recall: RecallAdvice = Field(default_factory=RecallAdvice)
+    vision: list[VisionTip] = Field(default_factory=list)
+    jungle: JungleCoach | None = None
+    spells: list["EnemySpellState"] = Field(default_factory=list)
 
 
 class GameStateSnapshot(BaseModel):
@@ -170,6 +247,8 @@ class GameStateSnapshot(BaseModel):
     ai_status: Literal["live_ai", "offline_no_key", "api_error"] = "offline_no_key"
     last_ai_error: str | None = None
     coach: CoachState = Field(default_factory=CoachState)
+    prep: MatchupPrep = Field(default_factory=MatchupPrep)
+    game_plan: GamePlan | None = None
 
 
 class TriggerEvent(BaseModel):
@@ -219,6 +298,8 @@ class RuntimeConfigPatch(BaseModel):
     minimap_region_bottom: float | None = Field(default=None, ge=0.0, le=1.0)
     simulator_speed: float | None = Field(default=None, ge=1.0, le=30.0)
     proactive_enabled: bool | None = None
+    league_install_path: str | None = None
+    ai_game_plan_enabled: bool | None = None
     ranked_safe_mode: bool | None = None
     role_override: RoleOverride | None = None
 
@@ -240,9 +321,16 @@ class PublicConfig(BaseModel):
     minimap_region_bottom: float
     simulator_speed: float
     proactive_enabled: bool
+    league_install_path: str
+    ai_game_plan_enabled: bool
     ranked_safe_mode: bool
     role_override: RoleOverride
 
 
 class AskCoachRequest(BaseModel):
     question: str = Field(min_length=2, max_length=300)
+
+
+class MarkSpellRequest(BaseModel):
+    champion: str
+    spell: str

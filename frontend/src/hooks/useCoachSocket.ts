@@ -75,7 +75,38 @@ const DEFAULT_STATE: GameStateSnapshot = {
     danger_windows: [],
     minimap_markers: [],
     minimap_tracking: false,
+    recall: {
+      verdict: "STAY",
+      headline: "",
+      reasons: [],
+      gold: 0,
+      target_item: "",
+      remaining_cost: 0,
+      best_buy: "",
+      best_buy_cost: 0,
+      value: 0,
+      has_control_ward: false,
+    },
+    vision: [],
+    jungle: null,
+    spells: [],
   },
+  prep: {
+    phase: "none",
+    my_champion: "",
+    my_role: "",
+    allies: [],
+    enemies: [],
+    lane_opponent: "",
+    enemy_jungler: "",
+    headline: "",
+    lane_plan: [],
+    power_spikes: [],
+    jungle_threat: [],
+    win_condition: "",
+    source: "offline",
+  },
+  game_plan: null,
 };
 
 function playCommsChime(urgent: boolean) {
@@ -275,6 +306,14 @@ export function useCoachSocket() {
     await fetch(`/api/simulator/jump?game_time=${gameTime}`, { method: "POST" });
   }, []);
 
+  const markSpell = useCallback(async (champion: string, spell: string) => {
+    await fetch("/api/spells/mark", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ champion, spell }),
+    });
+  }, []);
+
   const replayCallout = useCallback((callout: CalloutMessage) => {
     const prevMuted = mutedRef.current;
     mutedRef.current = false;
@@ -300,6 +339,7 @@ export function useCoachSocket() {
     resetSimulator,
     jumpSimulator,
     replayCallout,
+    markSpell,
   };
 }
 

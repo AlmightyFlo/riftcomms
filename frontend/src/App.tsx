@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { WarningCircle } from "@phosphor-icons/react";
 import { CalloutFeed } from "./components/CalloutFeed";
+import { CoachExtras } from "./components/CoachExtras";
 import { CoachPanel } from "./components/CoachPanel";
+import { PrepPanel } from "./components/PrepPanel";
 import { MapControlBar } from "./components/MapControlBar";
 import { MatchTelemetry } from "./components/MatchTelemetry";
 import { MinimapPanel } from "./components/MinimapPanel";
@@ -26,6 +28,7 @@ export default function App() {
     resetSimulator,
     jumpSimulator,
     replayCallout,
+    markSpell,
   } = useCoachSocket();
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -92,7 +95,9 @@ export default function App() {
 
         {/* Right Column: Map Control, Comms Feed, Voice Q&A, Minimap Vision */}
         <div className="flex flex-col gap-5 lg:col-span-8">
+          <PrepPanel prep={state.prep} plan={state.game_plan} />
           <CoachPanel state={state} />
+          <CoachExtras state={state} onMarkSpell={(c, sp) => void markSpell(c, sp)} />
           <MapControlBar state={state} />
           <CalloutFeed callouts={callouts} onReplay={replayCallout} />
           <VoiceCommsBar

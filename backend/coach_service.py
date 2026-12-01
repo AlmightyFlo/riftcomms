@@ -13,6 +13,9 @@ from backend.ai_shotcaller import GeminiShotcaller
 from backend.config import Settings
 from backend.live_client import LiveClientPoller
 from backend.champion_icons import ChampionIconCache, champion_key
+from backend.ddragon import ddragon
+from backend.lcu_client import ChampSelectInfo, LcuClient
+from backend.matchup_prep import offline_prep, prep_from_snapshot
 from backend.macro_engine import MacroEngine
 from backend.minimap_capture import MinimapCapturer
 from backend.minimap_tracker import MinimapTracker
@@ -20,6 +23,8 @@ from backend.models import (
     CalloutMessage,
     CalloutPriority,
     CoachState,
+    GamePlan,
+    MatchupPrep,
     GameStateSnapshot,
     PublicConfig,
     RuntimeConfigPatch,
@@ -49,7 +54,17 @@ class CoachService:
         self.simulator = MatchSimulator(speed=settings.simulator_speed)
         self.macro = MacroEngine()
         self.capturer = MinimapCapturer()
-        self.proactive = ProactiveCoach()
+        self.proactive = ProactiveCoach(dd=ddragon)
+        self.lcu = LcuClient(settings.league_install_path)
+        self.prep = MatchupPrep()
+        self._prep_key: tuple = ()
+        self._prep_task: asyncio.Task[None] | None = None
+        self._last_lcu_poll = 0.0
+        self.game_plan: GamePlan | None = None
+        self._plan_task: asyncio.Task[None] | None = None
+        self._last_plan_time = -999.0
+        self._plan_event_ids: set[int] = set()
+        self._dd_task: asyncio.Task[bool] | None = None
         self.minimap_tracker = MinimapTracker()
         self.icon_cache = ChampionIconCache()
         self._icon_task: asyncio.Task[None] | None = None
@@ -77,6 +92,7 @@ class CoachService:
         if self._running:
             return
         self._running = True
+        self._dd_task = asyncio.create_task(ddragon.ensure_loaded())
         self._task = asyncio.create_task(self._poll_loop())
 
     async def stop(self) -> None:
@@ -107,6 +123,8 @@ class CoachService:
             minimap_region_right=s.minimap_region_right,
             minimap_region_bottom=s.minimap_region_bottom,
             simulator_speed=s.simulator_speed,
+            league_install_path=s.league_install_path,
+            ai_game_plan_enabled=s.ai_game_plan_enabled,
             proactive_enabled=s.proactive_enabled,
             ranked_safe_mode=s.ranked_safe_mode,
             role_override=s.role_override,
@@ -124,6 +142,9 @@ class CoachService:
                 api_key=self.settings.gemini_api_key,
                 model=self.settings.gemini_model,
             )
+
+        if "league_install_path" in data:
+            self.lcu.install_path = self.settings.league_install_path
 
         if "simulator_speed" in data:
             self.simulator.set_speed(self.settings.simulator_speed)
@@ -147,6 +168,9 @@ class CoachService:
         self.proactive.reset()
         self.minimap_tracker.reset()
         self._icon_roster = ()
+        self.game_plan = None
+        self._last_plan_time = -999.0
+        self._plan_event_ids = set()
 
     async def reset_simulator(self, start_time: float = 245.0) -> None:
         self._reset_match_state()
@@ -222,6 +246,8 @@ class CoachService:
             has_valid_minimap = cap.is_valid_game_frame
 
         if raw is None:
+            if source == "live":
+                await self._poll_champ_select()
             self.latest_snapshot = GameStateSnapshot(
                 connected=False,
                 source=source,
@@ -229,6 +255,7 @@ class CoachService:
                 minimap_status=minimap_status,
                 ai_status=self.shotcaller.ai_status,  # type: ignore[arg-type]
                 last_ai_error=self.shotcaller.last_error,
+                prep=self.prep,
             )
             self.latest_raw = None
             self._reset_match_state()
@@ -272,6 +299,12 @@ class CoachService:
         else:
             snapshot.coach = CoachState(enabled=False)
 
+        # Matchup prep refined with exact in-game positions (once per game)
+        self._ensure_ingame_prep(snapshot)
+        snapshot.prep = self.prep
+        self._maybe_start_game_plan(snapshot, raw)
+        snapshot.game_plan = self.game_plan
+
         self.latest_snapshot = snapshot
         self.latest_raw = raw
 
@@ -314,8 +347,140 @@ class CoachService:
 
         self._icon_task = asyncio.create_task(_load())
 
+    # ------------------------------------------------------------------ prep
+    async def _poll_champ_select(self) -> None:
+        now = time.monotonic()
+        if now - self._last_lcu_poll < 3.0:
+            return
+        self._last_lcu_poll = now
+        phase, info = await self.lcu.poll()
+        if phase == "ChampSelect" and info and info.my_champion_id:
+            self._start_prep_from_champ_select(info)
+
+    def _start_prep_from_champ_select(self, info: ChampSelectInfo) -> None:
+        me = ddragon.champion_name(info.my_champion_id)
+        allies = [ddragon.champion_name(c) for c in info.ally_champion_ids]
+        enemies = [ddragon.champion_name(c) for c in info.enemy_champion_ids]
+        allies = [a for a in allies if a]
+        enemies = [e for e in enemies if e]
+        key = ("cs", me, info.my_position, tuple(allies), tuple(enemies))
+        if not me or key == self._prep_key:
+            return
+        self._prep_key = key
+        base = offline_prep("champ_select", me, info.my_position, allies, enemies)
+        self.prep = base
+        self._run_prep_ai(base)
+
+    def _ensure_ingame_prep(self, snapshot: GameStateSnapshot) -> None:
+        enemies = tuple(sorted(p.champion for p in snapshot.players if p.team != snapshot.active_team))
+        key = ("game", snapshot.active_champion, enemies)
+        if not snapshot.active_champion or key == self._prep_key:
+            return
+        self._prep_key = key
+        base = prep_from_snapshot(snapshot)
+        if self.prep.win_condition and self.prep.my_champion == base.my_champion:
+            base.win_condition = self.prep.win_condition
+        self.prep = base
+        self._run_prep_ai(base)
+
+    def _run_prep_ai(self, base: MatchupPrep) -> None:
+        if not self.shotcaller.is_live_ai_enabled:
+            return
+        if self._prep_task and not self._prep_task.done():
+            self._prep_task.cancel()
+
+        async def _go() -> None:
+            result = await self.shotcaller.generate_matchup_prep(base)
+            if self.prep.my_champion == base.my_champion and self.prep.phase == base.phase:
+                self.prep = result
+
+        self._prep_task = asyncio.create_task(_go())
+
+    # ------------------------------------------------------------------ AI game plan
+    PLAN_EVENTS = {"TurretKilled", "DragonKill", "BaronKill", "HeraldKill", "InhibKilled", "Ace", "FirstBlood"}
+
+    def _maybe_start_game_plan(self, snapshot: GameStateSnapshot, raw: dict[str, Any]) -> None:
+        """Strategic read on big moments + every ~2.5 min. Runs in the background."""
+        if not self.settings.ai_game_plan_enabled or snapshot.game_time < 90:
+            return
+        if self._plan_task and not self._plan_task.done():
+            return
+        reason = ""
+        for ev in (raw.get("events") or {}).get("Events") or []:
+            ev_id = int(ev.get("EventID") if ev.get("EventID") is not None else -1)
+            if ev_id in self._plan_event_ids:
+                continue
+            self._plan_event_ids.add(ev_id)
+            if ev.get("EventName") in self.PLAN_EVENTS and snapshot.game_time - float(ev.get("EventTime") or 0) < 20:
+                reason = f"{ev.get('EventName')} just happened"
+        if not reason and snapshot.game_time - self._last_plan_time >= 150:
+            reason = "Periodic strategic read"
+        if not reason or snapshot.game_time - self._last_plan_time < 25:
+            return
+        self._last_plan_time = snapshot.game_time
+        previous = self.game_plan
+        prep = self.prep
+
+        async def _go() -> None:
+            plan, speak = await self.shotcaller.generate_game_plan(
+                snapshot, self.settings.player_style, reason, previous, prep
+            )
+            self.game_plan = plan
+            self.latest_snapshot.game_plan = plan
+            if speak and plan.next_90s and not self.settings.ranked_safe_mode and not self.latest_snapshot.active_is_dead:
+                trig = TriggerEvent(
+                    event_key=f"game_plan_{int(plan.game_time)}",
+                    category="macro",
+                    summary=f"AI strategic read: {plan.focus}",
+                    game_time=plan.game_time,
+                    spoken=plan.next_90s,
+                    reason=f"{plan.win_condition} Risk: {plan.risk}",
+                    skip_ai=True,
+                )
+                await self._dispatch_callout(self.latest_snapshot, trigger=trig)
+
+        self._plan_task = asyncio.create_task(_go())
+
+    # ------------------------------------------------------------------ summoner spells
+    async def mark_enemy_spell(self, champion: str, spell: str) -> CalloutMessage | None:
+        snapshot = self.latest_snapshot
+        if not snapshot.connected:
+            return None
+        st = self.proactive.spells.mark(snapshot, champion, spell)
+        if st is None:
+            return None
+        snapshot.coach.spells = self.proactive.spells.states(snapshot)
+        if st.up:
+            text = f"{champion} {spell} cleared."
+        else:
+            back = snapshot.game_time + st.seconds_left
+            text = f"{champion} {spell} down. Back at {int(back // 60)}:{int(back % 60):02d}."
+            my_pos = snapshot.active_position.upper()
+            lane_pos = {"BOTTOM", "UTILITY"} if my_pos in ("BOTTOM", "UTILITY") else {my_pos}
+            if spell == "Flash" and st.position.upper() in lane_pos and my_pos != "JUNGLE":
+                text += " Look for the all-in."
+            elif spell == "Flash" and my_pos == "JUNGLE":
+                text += f" Gank {st.position.lower() or 'them'} now."
+        trig = TriggerEvent(
+            event_key=f"spell_mark_{champion}_{spell}_{int(snapshot.game_time)}",
+            category="tempo",
+            summary=f"Marked {champion} {spell}",
+            game_time=snapshot.game_time,
+            spoken=text,
+            reason="Your manual mark.",
+            skip_ai=True,
+        )
+        await self.broadcast({"type": "state", "payload": snapshot.model_dump()})
+        return await self._dispatch_callout(snapshot, trigger=trig)
+
     async def ask_coach(self, question: str) -> CalloutMessage:
         snapshot = self.latest_snapshot
+        if snapshot.connected:
+            parsed = self.proactive.spells.parse_command(question, snapshot)
+            if parsed and len(question.split()) <= 5:
+                marked = await self.mark_enemy_spell(parsed[0].champion, parsed[1])
+                if marked:
+                    return marked
         if not snapshot.connected:
             snapshot = GameStateSnapshot(
                 connected=False,

@@ -34,6 +34,8 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
   const [proactive, setProactive] = useState(true);
   const [rankedSafe, setRankedSafe] = useState(false);
   const [role, setRole] = useState<RoleOverride>("AUTO");
+  const [leaguePath, setLeaguePath] = useState("");
+  const [gamePlan, setGamePlan] = useState(true);
   const [simSpeed, setSimSpeed] = useState(6);
   const [left, setLeft] = useState(0.845);
   const [top, setTop] = useState(0.735);
@@ -65,6 +67,8 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
     setProactive(config.proactive_enabled);
     setRankedSafe(config.ranked_safe_mode);
     setRole(config.role_override);
+    setLeaguePath(config.league_install_path);
+    setGamePlan(config.ai_game_plan_enabled);
     setSimSpeed(config.simulator_speed);
     setLeft(config.minimap_region_left);
     setTop(config.minimap_region_top);
@@ -87,6 +91,8 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
         proactive_enabled: proactive,
         ranked_safe_mode: rankedSafe,
         role_override: role,
+        league_install_path: leaguePath,
+        ai_game_plan_enabled: gamePlan,
         simulator_speed: simSpeed,
         minimap_region_left: left,
         minimap_region_top: top,
@@ -257,6 +263,29 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
                 <option value="BOTTOM">ADC</option>
                 <option value="UTILITY">Support</option>
               </select>
+            </label>
+            <label className="flex items-center justify-between gap-3 text-zinc-300">
+              <span>
+                AI strategic reads
+                <span className="block text-[11px] text-zinc-500">
+                  Gemini re-plans the game after towers, dragons, barons and every ~2.5 min (needs a key).
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={gamePlan}
+                onChange={(e) => setGamePlan(e.target.checked)}
+                className="h-4 w-4 shrink-0 accent-cyan-400"
+              />
+            </label>
+            <label className="block space-y-1 text-zinc-300">
+              <span>League install folder (for champ select prep)</span>
+              <input
+                type="text"
+                value={leaguePath}
+                onChange={(e) => setLeaguePath(e.target.value)}
+                className="w-full rounded-md border border-zinc-800 bg-[#10141c] px-2.5 py-1.5 font-mono-tabular text-[11px] text-zinc-200 outline-none"
+              />
             </label>
             <label className="flex items-center justify-between gap-3 text-zinc-300">
               <span>
