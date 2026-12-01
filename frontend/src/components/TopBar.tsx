@@ -81,7 +81,7 @@ export function TopBar({
                   ? isSim
                     ? "Match Simulator"
                     : "Live League Match"
-                  : "Waiting for LoL Client"}
+                  : "Waiting for Active Match"}
             </span>
           </div>
         </div>

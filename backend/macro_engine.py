@@ -113,6 +113,14 @@ class MacroEngine:
                 active_champion = snap.champion
                 active_position = snap.position
 
+        if not active_champion and players:
+            # Replay / spectator mode omits activePlayer; default perspective to first ORDER player
+            fallback_player = next((p for p in players if p.team == "ORDER"), players[0])
+            active_team = fallback_player.team
+            active_champion = fallback_player.champion
+            active_position = fallback_player.position
+            active_name = active_name or fallback_player.riot_id
+
         player_team_map = {p.riot_id: p.team for p in players}
         player_team_map.update({p.riot_id.split("#")[0]: p.team for p in players})
 
@@ -350,7 +358,8 @@ class MacroEngine:
         """Evaluates the current snapshot and returns at most one highest-priority
         actionable TriggerEvent (respecting anti-spam cooldowns).
         """
-        if not snapshot.connected or snapshot.game_mode != "CLASSIC":
+        sr_modes = {"CLASSIC", "PRACTICETOOL", "SWIFTPLAY", "ULTBOOK", "URF"}
+        if not snapshot.connected or snapshot.game_mode not in sr_modes:
             return []
 
         now = now_wall if now_wall is not None else time.monotonic()
