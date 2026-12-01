@@ -548,18 +548,49 @@ class GeminiShotcaller:
             self.last_error = str(exc)
             return {"ok": False, "model": self.model, "error": str(exc)}
 
-    def _probe_sync(self) -> str:
+    def _thinking_config(self, level: str) -> Any | None:
         from google.genai import types
 
-        thinking_cfg = (
-            types.ThinkingConfig(thinking_budget=0)
-            if "2.5" in self.model
-            else types.ThinkingConfig(thinking_level="minimal")
-        )
-        res = self._client.models.generate_content(
-            model=self.model,
+        m = self.model.lower()
+        if "2.5" in m:
+            # 2.5 Pro does not support thinking_budget=0; only 2.5 Flash/Lite does
+            return None if "pro" in m else types.ThinkingConfig(thinking_budget=0)
+        if "2.0" in m or "1.5" in m:
+            return None
+        # Never send "minimal" — many Gemini 3/Pro models only support low/medium/high
+        safe_level = "low" if level == "minimal" else level
+        return types.ThinkingConfig(thinking_level=safe_level)
+
+    def _generate_safe(self, contents: Any, config_kwargs: dict[str, Any], thinking_level: str | None = None) -> Any:
+        from google.genai import types
+
+        kwargs = dict(config_kwargs)
+        if thinking_level is not None:
+            tcfg = self._thinking_config(thinking_level)
+            if tcfg is not None:
+                kwargs["thinking_config"] = tcfg
+        try:
+            return self._client.models.generate_content(
+                model=self.model,
+                contents=contents,
+                config=types.GenerateContentConfig(**kwargs),
+            )
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "thinking_config" in kwargs and ("thinking" in msg or "level" in msg or "budget" in msg):
+                kwargs.pop("thinking_config", None)
+                return self._client.models.generate_content(
+                    model=self.model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(**kwargs),
+                )
+            raise
+
+    def _probe_sync(self) -> str:
+        res = self._generate_safe(
             contents="Reply with OK.",
-            config=types.GenerateContentConfig(max_output_tokens=16, thinking_config=thinking_cfg),
+            config_kwargs={"max_output_tokens": 64},
+            thinking_level="low",
         )
         return str(res.text or "OK").strip()
 
@@ -624,44 +655,32 @@ class GeminiShotcaller:
         if minimap_jpeg:
             contents.append(types.Part.from_bytes(data=minimap_jpeg, mime_type="image/jpeg"))
 
-        if "2.5" in self.model:
-            thinking_cfg = types.ThinkingConfig(thinking_budget=0)
-        else:
-            thinking_cfg = types.ThinkingConfig(thinking_level="low")
-
-        config = types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
-            temperature=0.25,
-            max_output_tokens=260,
-            thinking_config=thinking_cfg,
-            response_mime_type="application/json",
-            response_schema=StructuredCalloutResult,
-        )
-        response = self._client.models.generate_content(
-            model=self.model,
+        response = self._generate_safe(
             contents=contents,
-            config=config,
+            config_kwargs={
+                "system_instruction": SYSTEM_INSTRUCTION,
+                "temperature": 0.25,
+                "max_output_tokens": 260,
+                "response_mime_type": "application/json",
+                "response_schema": StructuredCalloutResult,
+            },
+            thinking_level="low",
         )
         raw_text = str(response.text or "").strip()
         return StructuredCalloutResult.model_validate_json(raw_text)
 
     def _structured_sync(self, system: str, prompt: str, schema: type[BaseModel], max_tokens: int = 600) -> Any:
-        from google.genai import types
-
-        thinking_cfg = (
-            types.ThinkingConfig(thinking_budget=0)
-            if "2.5" in self.model
-            else types.ThinkingConfig(thinking_level="medium")
+        response = self._generate_safe(
+            contents=[prompt],
+            config_kwargs={
+                "system_instruction": system,
+                "temperature": 0.3,
+                "max_output_tokens": max_tokens,
+                "response_mime_type": "application/json",
+                "response_schema": schema,
+            },
+            thinking_level="medium",
         )
-        config = types.GenerateContentConfig(
-            system_instruction=system,
-            temperature=0.3,
-            max_output_tokens=max_tokens,
-            thinking_config=thinking_cfg,
-            response_mime_type="application/json",
-            response_schema=schema,
-        )
-        response = self._client.models.generate_content(model=self.model, contents=[prompt], config=config)
         return schema.model_validate_json(str(response.text or "").strip())
 
     async def generate_matchup_prep(self, base: MatchupPrep) -> MatchupPrep:
