@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     player_style: Literal["aggressive", "balanced", "scaling"] = Field(default="balanced")
 
     minimap_capture_enabled: bool = Field(default=False)
+    minimap_capture_mode: Literal["auto_league", "monitor"] = Field(default="auto_league")
     minimap_monitor_index: int = Field(default=1, ge=1)
     minimap_region_left: float = Field(default=0.845, ge=0.0, le=1.0)
     minimap_region_top: float = Field(default=0.735, ge=0.0, le=1.0)

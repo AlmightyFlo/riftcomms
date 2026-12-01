@@ -47,6 +47,7 @@ const DEFAULT_STATE: GameStateSnapshot = {
   players: [],
   objectives: [],
   minimap_preview_b64: null,
+  minimap_status: "",
   ai_status: "offline_no_key",
   last_ai_error: null,
 };

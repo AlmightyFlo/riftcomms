@@ -91,6 +91,7 @@ class CoachService:
             tts_voice=s.tts_voice,
             player_style=s.player_style,
             minimap_capture_enabled=s.minimap_capture_enabled,
+            minimap_capture_mode=s.minimap_capture_mode,
             minimap_monitor_index=s.minimap_monitor_index,
             minimap_region_left=s.minimap_region_left,
             minimap_region_top=s.minimap_region_top,
@@ -183,10 +184,30 @@ class CoachService:
             else await self.poller.fetch_all_game_data()
         )
 
+        minimap_b64: str | None = None
+        minimap_status = "Capture disabled"
+        has_valid_minimap = False
+
+        if self.settings.minimap_capture_enabled:
+            cap = await asyncio.to_thread(
+                self.capturer.capture_frame,
+                self.settings.minimap_capture_mode,
+                self.settings.minimap_monitor_index,
+                self.settings.minimap_region_left,
+                self.settings.minimap_region_top,
+                self.settings.minimap_region_right,
+                self.settings.minimap_region_bottom,
+            )
+            minimap_b64 = self.capturer.to_data_uri_b64(cap.jpeg_bytes)
+            minimap_status = cap.status
+            has_valid_minimap = cap.is_valid_game_frame
+
         if raw is None:
             self.latest_snapshot = GameStateSnapshot(
                 connected=False,
                 source=source,
+                minimap_preview_b64=minimap_b64,
+                minimap_status=minimap_status,
                 ai_status=self.shotcaller.ai_status,  # type: ignore[arg-type]
                 last_ai_error=self.shotcaller.last_error,
             )
@@ -201,22 +222,11 @@ class CoachService:
             self.macro.reset()
         self._last_game_time = game_time
 
-        minimap_b64: str | None = None
-        if self.settings.minimap_capture_enabled:
-            preview_jpeg = await asyncio.to_thread(
-                self.capturer.capture_frame,
-                self.settings.minimap_monitor_index,
-                self.settings.minimap_region_left,
-                self.settings.minimap_region_top,
-                self.settings.minimap_region_right,
-                self.settings.minimap_region_bottom,
-            )
-            minimap_b64 = self.capturer.to_data_uri_b64(preview_jpeg)
-
         snapshot = self.macro.parse_snapshot(
             raw,
             source=source,
             minimap_b64=minimap_b64,
+            minimap_status=minimap_status,
             ai_status=self.shotcaller.ai_status,
             last_ai_error=self.shotcaller.last_error,
         )
@@ -233,7 +243,7 @@ class CoachService:
         for trigger in triggers:
             vision_composite = (
                 await asyncio.to_thread(self.capturer.build_vision_composite, snapshot.active_team)
-                if self.settings.minimap_capture_enabled
+                if (self.settings.minimap_capture_enabled and has_valid_minimap)
                 else None
             )
             await self._dispatch_callout(snapshot, trigger=trigger, minimap_jpeg=vision_composite)

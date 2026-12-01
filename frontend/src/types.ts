@@ -96,6 +96,7 @@ export interface GameStateSnapshot {
   players: PlayerSnapshot[];
   objectives: ObjectiveTimer[];
   minimap_preview_b64: string | null;
+  minimap_status: string;
   ai_status: "live_ai" | "offline_no_key" | "api_error";
   last_ai_error: string | null;
 }
@@ -125,6 +126,7 @@ export interface PublicConfig {
   tts_voice: string;
   player_style: PlayerStyle;
   minimap_capture_enabled: boolean;
+  minimap_capture_mode: "auto_league" | "monitor";
   minimap_monitor_index: number;
   minimap_region_left: number;
   minimap_region_top: number;
@@ -142,6 +144,7 @@ export interface RuntimeConfigPatch {
   tts_voice?: string;
   player_style?: PlayerStyle;
   minimap_capture_enabled?: boolean;
+  minimap_capture_mode?: "auto_league" | "monitor";
   minimap_monitor_index?: number;
   minimap_region_left?: number;
   minimap_region_top?: number;

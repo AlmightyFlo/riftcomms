@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.coach_service import CoachService
 from backend.config import settings
+from backend.minimap_capture import list_monitors
 from backend.models import AskCoachRequest, CalloutMessage, PublicConfig, RuntimeConfigPatch
 
 logging.basicConfig(
@@ -69,6 +70,11 @@ async def get_config():
 @app.get("/api/models")
 async def list_models() -> list[dict[str, str]]:
     return await coach_service.shotcaller.list_models()
+
+
+@app.get("/api/monitors")
+async def get_monitors() -> list[dict[str, object]]:
+    return list_monitors()
 
 
 @app.post("/api/test-ai")

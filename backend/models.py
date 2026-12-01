@@ -104,6 +104,7 @@ class GameStateSnapshot(BaseModel):
     players: list[PlayerSnapshot] = Field(default_factory=list)
     objectives: list[ObjectiveTimer] = Field(default_factory=list)
     minimap_preview_b64: str | None = None
+    minimap_status: str = ""
     ai_status: Literal["live_ai", "offline_no_key", "api_error"] = "offline_no_key"
     last_ai_error: str | None = None
 
@@ -142,6 +143,7 @@ class RuntimeConfigPatch(BaseModel):
     tts_voice: str | None = None
     player_style: PlayerStyle | None = None
     minimap_capture_enabled: bool | None = None
+    minimap_capture_mode: Literal["auto_league", "monitor"] | None = None
     minimap_monitor_index: int | None = Field(default=None, ge=1)
     minimap_region_left: float | None = Field(default=None, ge=0.0, le=1.0)
     minimap_region_top: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -159,6 +161,7 @@ class PublicConfig(BaseModel):
     tts_voice: str
     player_style: PlayerStyle
     minimap_capture_enabled: bool
+    minimap_capture_mode: Literal["auto_league", "monitor"]
     minimap_monitor_index: int
     minimap_region_left: float
     minimap_region_top: float

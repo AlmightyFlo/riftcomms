@@ -59,6 +59,7 @@ class MacroEngine:
         raw: dict[str, Any],
         source: str = "live",
         minimap_b64: str | None = None,
+        minimap_status: str = "",
         ai_status: str = "offline_no_key",
         last_ai_error: str | None = None,
     ) -> GameStateSnapshot:
@@ -270,6 +271,7 @@ class MacroEngine:
             players=players,
             objectives=objectives,
             minimap_preview_b64=minimap_b64,
+            minimap_status=minimap_status,
             ai_status="live_ai"
             if ai_status == "live_ai"
             else ("api_error" if ai_status == "api_error" else "offline_no_key"),

@@ -101,6 +101,7 @@ export default function App() {
           />
           <MinimapPanel
             previewB64={state.minimap_preview_b64}
+            minimapStatus={state.minimap_status}
             config={config}
             onUpdateConfig={(patch) => void updateConfig(patch)}
           />
