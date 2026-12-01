@@ -8,11 +8,13 @@ CalloutPriority = Literal["urgent", "macro", "tempo", "qa"]
 DataSourceMode = Literal["live", "simulator"]
 PlayerStyle = Literal["aggressive", "balanced", "scaling"]
 LaneName = Literal["TOP", "MID", "BOT"]
+RoleOverride = Literal["AUTO", "TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
 
 
 class PlayerSnapshot(BaseModel):
     riot_id: str
     champion: str
+    champion_key: str = ""
     team: Literal["ORDER", "CHAOS"]
     position: str = ""
     level: int = 1
@@ -68,6 +70,66 @@ class ObjectiveTimer(BaseModel):
     detail: str = ""
 
 
+class MinimapMarker(BaseModel):
+    """An enemy champion icon detected on the captured minimap (normalized 0-1 coords)."""
+
+    x: float
+    y: float
+    radius: float = 0.0
+    region: str = ""
+    champion: str = ""
+    is_jungler: bool = False
+    confidence: float = 0.0
+
+
+class DangerWindow(BaseModel):
+    """A time window where a gank is likely (shown on the gank-danger timeline)."""
+
+    start: float
+    end: float
+    label: str
+    lanes: list[str] = Field(default_factory=list)
+    severity: Literal["low", "medium", "high"] = "medium"
+
+
+class JunglerIntel(BaseModel):
+    champion: str = ""
+    status: Literal["unknown", "visible", "farming", "missing", "dead", "in_base"] = "unknown"
+    last_seen_region: str = ""
+    last_seen_label: str = ""
+    last_seen_time: float | None = None
+    last_seen_source: str = ""
+    predicted_side: Literal["TOP", "BOT", "UNKNOWN"] = "UNKNOWN"
+    seconds_since_farm: int | None = None
+    respawn_in: int = 0
+    level: int = 1
+    lane_threat: dict[str, int] = Field(default_factory=dict)
+    notes: list[str] = Field(default_factory=list)
+
+
+class WaveAdvice(BaseModel):
+    action: Literal["PUSH", "SLOW_PUSH", "FREEZE", "CRASH_RECALL", "HOLD", "ROTATE", "PLAY_SAFE", "NONE"] = "NONE"
+    headline: str = ""
+    reasons: list[str] = Field(default_factory=list)
+    lane: str = ""
+
+
+class CoachState(BaseModel):
+    """Proactive coaching layer: always-on decision support computed every tick."""
+
+    enabled: bool = True
+    ranked_safe: bool = False
+    my_lane: str = ""
+    danger_level: Literal["low", "medium", "high"] = "low"
+    danger_score: int = 0
+    danger_reasons: list[str] = Field(default_factory=list)
+    wave: WaveAdvice = Field(default_factory=WaveAdvice)
+    jungler: JunglerIntel = Field(default_factory=JunglerIntel)
+    danger_windows: list[DangerWindow] = Field(default_factory=list)
+    minimap_markers: list[MinimapMarker] = Field(default_factory=list)
+    minimap_tracking: bool = False
+
+
 class GameStateSnapshot(BaseModel):
     connected: bool = False
     source: DataSourceMode = "live"
@@ -107,6 +169,7 @@ class GameStateSnapshot(BaseModel):
     minimap_status: str = ""
     ai_status: Literal["live_ai", "offline_no_key", "api_error"] = "offline_no_key"
     last_ai_error: str | None = None
+    coach: CoachState = Field(default_factory=CoachState)
 
 
 class TriggerEvent(BaseModel):
@@ -116,6 +179,11 @@ class TriggerEvent(BaseModel):
     game_time: float
     urgent: bool = False
     context_notes: list[str] = Field(default_factory=list)
+    # Proactive calls carry their own ready-to-speak line and skip the LLM round-trip,
+    # so time-critical warnings (gank danger, jungler spotted) are voiced instantly.
+    spoken: str | None = None
+    reason: str = ""
+    skip_ai: bool = False
 
 
 class CalloutMessage(BaseModel):
@@ -150,6 +218,9 @@ class RuntimeConfigPatch(BaseModel):
     minimap_region_right: float | None = Field(default=None, ge=0.0, le=1.0)
     minimap_region_bottom: float | None = Field(default=None, ge=0.0, le=1.0)
     simulator_speed: float | None = Field(default=None, ge=1.0, le=30.0)
+    proactive_enabled: bool | None = None
+    ranked_safe_mode: bool | None = None
+    role_override: RoleOverride | None = None
 
 
 class PublicConfig(BaseModel):
@@ -168,6 +239,9 @@ class PublicConfig(BaseModel):
     minimap_region_right: float
     minimap_region_bottom: float
     simulator_speed: float
+    proactive_enabled: bool
+    ranked_safe_mode: bool
+    role_override: RoleOverride
 
 
 class AskCoachRequest(BaseModel):

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { WarningCircle } from "@phosphor-icons/react";
 import { CalloutFeed } from "./components/CalloutFeed";
+import { CoachPanel } from "./components/CoachPanel";
 import { MapControlBar } from "./components/MapControlBar";
 import { MatchTelemetry } from "./components/MatchTelemetry";
 import { MinimapPanel } from "./components/MinimapPanel";
@@ -91,6 +92,7 @@ export default function App() {
 
         {/* Right Column: Map Control, Comms Feed, Voice Q&A, Minimap Vision */}
         <div className="flex flex-col gap-5 lg:col-span-8">
+          <CoachPanel state={state} />
           <MapControlBar state={state} />
           <CalloutFeed callouts={callouts} onReplay={replayCallout} />
           <VoiceCommsBar
@@ -100,6 +102,7 @@ export default function App() {
             onMacroCheck={() => void triggerMacroCheck()}
           />
           <MinimapPanel
+            markers={state.coach.minimap_markers}
             previewB64={state.minimap_preview_b64}
             minimapStatus={state.minimap_status}
             config={config}

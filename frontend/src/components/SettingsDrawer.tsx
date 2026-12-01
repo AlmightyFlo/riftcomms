@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Check, Key, X } from "@phosphor-icons/react";
-import type { PlayerStyle, PublicConfig, RuntimeConfigPatch } from "../types";
+import type { PlayerStyle, PublicConfig, RoleOverride, RuntimeConfigPatch } from "../types";
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -31,6 +31,9 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [ttsVoice, setTtsVoice] = useState("en-US-GuyNeural");
   const [style, setStyle] = useState<PlayerStyle>("balanced");
+  const [proactive, setProactive] = useState(true);
+  const [rankedSafe, setRankedSafe] = useState(false);
+  const [role, setRole] = useState<RoleOverride>("AUTO");
   const [simSpeed, setSimSpeed] = useState(6);
   const [left, setLeft] = useState(0.845);
   const [top, setTop] = useState(0.735);
@@ -59,6 +62,9 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
     setVoiceEnabled(config.voice_enabled);
     setTtsVoice(config.tts_voice);
     setStyle(config.player_style);
+    setProactive(config.proactive_enabled);
+    setRankedSafe(config.ranked_safe_mode);
+    setRole(config.role_override);
     setSimSpeed(config.simulator_speed);
     setLeft(config.minimap_region_left);
     setTop(config.minimap_region_top);
@@ -78,6 +84,9 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
         voice_enabled: voiceEnabled,
         tts_voice: ttsVoice,
         player_style: style,
+        proactive_enabled: proactive,
+        ranked_safe_mode: rankedSafe,
+        role_override: role,
         simulator_speed: simSpeed,
         minimap_region_left: left,
         minimap_region_top: top,
@@ -221,6 +230,48 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
                 </p>
               )}
             </div>
+          </div>
+
+          {/* Proactive coaching */}
+          <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-[#090b0f] p-3">
+            <label className="flex items-center justify-between font-medium text-zinc-200">
+              <span>Proactive coach (wave calls, jungler tracking, gank alerts)</span>
+              <input
+                type="checkbox"
+                checked={proactive}
+                onChange={(e) => setProactive(e.target.checked)}
+                className="h-4 w-4 accent-cyan-400"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-3 text-zinc-300">
+              <span>My role</span>
+              <select
+                value={role}
+                onChange={(e) => setRole(e.target.value as RoleOverride)}
+                className="rounded-md border border-zinc-800 bg-[#10141c] px-2.5 py-1.5 text-zinc-200 outline-none"
+              >
+                <option value="AUTO">Auto-detect</option>
+                <option value="TOP">Top</option>
+                <option value="JUNGLE">Jungle</option>
+                <option value="MIDDLE">Mid</option>
+                <option value="BOTTOM">ADC</option>
+                <option value="UTILITY">Support</option>
+              </select>
+            </label>
+            <label className="flex items-center justify-between gap-3 text-zinc-300">
+              <span>
+                Ranked-safe mode
+                <span className="block text-[11px] text-zinc-500">
+                  Mutes automatic voice calls and wave/danger directives. Timers and jungler sightings stay.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={rankedSafe}
+                onChange={(e) => setRankedSafe(e.target.checked)}
+                className="h-4 w-4 shrink-0 accent-amber-400"
+              />
+            </label>
           </div>
 
           {/* Playstyle */}

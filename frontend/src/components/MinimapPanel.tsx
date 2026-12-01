@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Eye, EyeSlash, Monitor, ShieldCheck } from "@phosphor-icons/react";
-import type { PublicConfig, RuntimeConfigPatch } from "../types";
+import type { MinimapMarker, PublicConfig, RuntimeConfigPatch } from "../types";
 
 interface MonitorInfo {
   index: number;
@@ -10,6 +10,7 @@ interface MonitorInfo {
 }
 
 interface MinimapPanelProps {
+  markers?: MinimapMarker[];
   previewB64: string | null;
   minimapStatus: string;
   config: PublicConfig | null;
@@ -23,6 +24,7 @@ const SCALE_PRESETS = [
 ];
 
 export function MinimapPanel({
+  markers = [],
   previewB64,
   minimapStatus,
   config,
@@ -82,13 +84,31 @@ export function MinimapPanel({
 
       <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-[172px_1fr]">
         {/* Preview Box */}
-        <div className="flex aspect-square w-full max-w-[172px] items-center justify-center overflow-hidden rounded-lg border border-zinc-800 bg-[#090b0f]">
+        <div className="relative flex aspect-square w-full max-w-[172px] items-center justify-center overflow-hidden rounded-lg border border-zinc-800 bg-[#090b0f]">
           {enabled && previewB64 ? (
-            <img
-              src={`data:image/jpeg;base64,${previewB64}`}
-              alt="Live minimap capture"
-              className="h-full w-full object-cover"
-            />
+            <>
+              <img
+                src={`data:image/jpeg;base64,${previewB64}`}
+                alt="Live minimap capture"
+                className="h-full w-full object-fill"
+              />
+              {/* Enemy icons the jungle tracker detected (check alignment here) */}
+              {markers.map((m, i) => (
+                <span
+                  key={i}
+                  title={m.champion || m.region}
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 ${
+                    m.is_jungler ? "border-yellow-300" : "border-white/70"
+                  }`}
+                  style={{
+                    left: `${m.x * 100}%`,
+                    top: `${m.y * 100}%`,
+                    width: `${Math.max(8, m.radius * 2 * 100 + 4)}%`,
+                    height: `${Math.max(8, m.radius * 2 * 100 + 4)}%`,
+                  }}
+                />
+              ))}
+            </>
           ) : (
             <span className="px-3 text-center text-[11px] leading-relaxed text-zinc-500">
               {enabled ? minimapStatus || "Waiting for League window..." : "Capture disabled"}
@@ -143,6 +163,12 @@ export function MinimapPanel({
               Status: {minimapStatus}
             </div>
           )}
+
+          <p className="leading-relaxed text-zinc-300">
+            <strong className="text-cyan-300">Jungle tracking:</strong> with capture on, RiftComms looks for red enemy
+            icons on your minimap every tick. A yellow ring on the preview means it recognised the enemy jungler; a white
+            ring is another enemy. If the rings don't sit on the icons, adjust the scale preset.
+          </p>
 
           <p className="leading-relaxed">
             In <strong className="text-zinc-200">Auto: League Game Window</strong> mode, RiftComms locks directly

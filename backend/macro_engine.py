@@ -115,6 +115,7 @@ class MacroEngine:
             snap = PlayerSnapshot(
                 riot_id=riot_id,
                 champion=str(p.get("championName") or "Unknown"),
+                champion_key=str(p.get("rawChampionName") or ""),
                 team=team,
                 position=str(p.get("position") or ""),
                 level=int(p.get("level") or 1),
@@ -405,6 +406,7 @@ class MacroEngine:
         raw: dict[str, Any],
         cooldown_seconds: int = 18,
         now_wall: float | None = None,
+        extra_candidates: list[TriggerEvent] | None = None,
     ) -> list[TriggerEvent]:
         """Evaluates the current snapshot and returns at most one highest-priority
         contextually valid TriggerEvent.
@@ -659,7 +661,8 @@ class MacroEngine:
             for o in snapshot.objectives
         )
         if (
-            not imminent_obj
+            extra_candidates is None  # proactive wave advisor already owns recall timing
+            and not imminent_obj
             and t >= 210
             and (snapshot.current_gold >= 1450 or (snapshot.current_gold >= 1050 and snapshot.current_hp_pct < 42))
             and (t - self._last_recall_alert_game_time) >= 120
@@ -680,6 +683,8 @@ class MacroEngine:
                 )
             )
 
+        # Proactive coaching calls (wave management, gank danger, jungler tracking)
+        candidates.extend(extra_candidates or [])
         return self._select_with_cooldown(candidates, cooldown_seconds, now)
 
     def _build_objective_prep_note(self, snapshot: GameStateSnapshot, sec_remaining: int, side: str) -> str:

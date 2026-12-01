@@ -372,6 +372,15 @@ class MinimapCapturer:
 
         return self._encode_jpeg(canvas, quality)
 
+    def latest_frame(self, max_age: float = 4.0) -> Image.Image | None:
+        """Most recent captured minimap frame, or None if stale."""
+        if not self._history:
+            return None
+        ts, img = self._history[-1]
+        if (time.monotonic() - ts) > max_age:
+            return None
+        return img
+
     def clear_history(self) -> None:
         self._history.clear()
 

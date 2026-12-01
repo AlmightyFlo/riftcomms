@@ -36,6 +36,36 @@ class MatchSimulator:
         elapsed = time.monotonic() - self._base_wall_time
         return self._accumulated_game_time + elapsed * self.speed
 
+    # Scripted enemy-jungler (Viego) minimap sightings for demoing the jungle tracker:
+    # (start, end, region, confidence)
+    JUNGLER_SIGHTINGS = [
+        (98.0, 112.0, "red_bot_jungle", 0.95),   # starts botside -> lvl3 gank bot, full clear ends top
+        (290.0, 300.0, "top_river", 0.95),
+        (560.0, 572.0, "bot_river", 0.95),
+        (700.0, 708.0, "red_top_jungle", 0.6),
+        (1000.0, 1010.0, "blue_bot_jungle", 0.95),
+    ]
+
+    def get_jungler_sighting(self) -> tuple[str, float] | None:
+        t = self.current_game_time()
+        for start, end, region, conf in self.JUNGLER_SIGHTINGS:
+            if start <= t <= end:
+                return region, conf
+        return None
+
+    @staticmethod
+    def _jungler_cs(t: float) -> int:
+        """Enemy jungler CS with realistic stalls while he walks to gank (CS stops rising)."""
+        stalls = [(145.0, 175.0), (300.0, 335.0), (528.0, 575.0), (870.0, 905.0)]
+        frozen = 0.0
+        for a, b in stalls:
+            if t >= b:
+                frozen += b - a
+            elif t > a:
+                frozen += t - a
+        active = max(0.0, t - 90.0 - frozen)
+        return int(active * 0.13)
+
     def get_payload(self) -> dict[str, Any]:
         t = self.current_game_time()
 
@@ -171,6 +201,17 @@ class MatchSimulator:
                     "KillerName": "LeeSinPro#EUW",
                 }
             )
+        if t >= 600:
+            events.append(
+                {
+                    "EventID": 11,
+                    "EventName": "ChampionKill",
+                    "EventTime": 600.0,
+                    "KillerName": "ViegoMain#EUW",
+                    "VictimName": "CamilleTop#EUW",
+                    "Assisters": ["JaxSplit#EUW"],
+                }
+            )
         if t >= 1215:
             events.append(
                 {
@@ -272,7 +313,7 @@ class MatchSimulator:
                 "level": max(4, level - 1),
                 "isDead": enemy_jg_dead,
                 "respawnTimer": round(enemy_jg_respawn, 1),
-                "scores": {"kills": 2, "deaths": 4 if t > 1215 else (3 if t > 810 else 2), "assists": 2, "creepScore": int(t * 0.10), "wardScore": round(t / 40, 1)},
+                "scores": {"kills": 3 if t > 600 else 2, "deaths": 4 if t > 1215 else (3 if t > 810 else 2), "assists": 2, "creepScore": self._jungler_cs(t), "wardScore": round(t / 40, 1)},
                 "items": [{"itemID": 6672, "displayName": "Kraken Slayer", "price": 3100, "count": 1, "slot": 0}] if t >= 590 else [],
                 "summonerSpells": {"summonerSpellOne": {"displayName": "Flash"}, "summonerSpellTwo": {"displayName": "Smite"}},
             },

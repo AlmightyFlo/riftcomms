@@ -36,5 +36,11 @@ class Settings(BaseSettings):
 
     simulator_speed: float = Field(default=6.0, ge=1.0, le=30.0)
 
+    # Proactive coaching (wave management, jungler tracking, gank danger)
+    proactive_enabled: bool = Field(default=True)
+    # Ranked-safe: keep passive timers/tracking on screen but mute live directive voice calls.
+    ranked_safe_mode: bool = Field(default=False)
+    role_override: Literal["AUTO", "TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"] = Field(default="AUTO")
+
 
 settings = Settings()

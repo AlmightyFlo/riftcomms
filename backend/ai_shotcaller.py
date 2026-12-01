@@ -41,7 +41,8 @@ STRICT COACHING RULES (NEVER VIOLATE):
    - JUNGLE: track Smite advantage and cross-map trades.
 5. NEVER REPEAT YOURSELF: Check `recent_callouts`. If you already made this exact call in the last 45s and nothing changed, set `speak: false`.
 6. MINIMAP VISION (when attached): Compare the left frame (T-Ns) and right frame (NOW) to spot roams, collapses, and side-lane wave pushes. Never invent fog-of-war locations.
-7. SPOKEN STYLE: `callout` is spoken directly into the player's headset. Keep it ultra-crisp, decisive, plain spoken English (no markdown, no symbols, no fluff). Put the detailed tactical justification in `reason`.
+7. PROACTIVE COACH DATA: `coach` holds the deterministic wave call (PUSH / SLOW_PUSH / FREEZE / CRASH_RECALL / ROTATE / PLAY_SAFE), gank danger for the player's lane, and enemy jungler intel (last seen region and age, farming vs missing, predicted side, threat % per lane). Use it: never tell the player to push when danger is high and they are not ahead, and cite where the enemy jungler was last seen.
+8. SPOKEN STYLE: `callout` is spoken directly into the player's headset. Keep it ultra-crisp, decisive, plain spoken English (no markdown, no symbols, no fluff). Put the detailed tactical justification in `reason`.
 """
 
 
@@ -154,8 +155,34 @@ def build_compact_state_dict(
             for p in allies
             if p.completed_items
         ],
+        "coach": _coach_summary(snapshot),
         "recent_events_90s": snapshot.recent_events,
         "recent_callouts": (recent_callouts or [])[:4],
+    }
+
+
+def _coach_summary(snapshot: GameStateSnapshot) -> dict[str, Any]:
+    c = snapshot.coach
+    if not c.enabled:
+        return {}
+    jg = c.jungler
+    age = int(snapshot.game_time - jg.last_seen_time) if jg.last_seen_time is not None else None
+    return {
+        "my_lane": c.my_lane,
+        "wave_call": c.wave.action,
+        "wave_headline": c.wave.headline,
+        "gank_danger": f"{c.danger_level} ({c.danger_score}%)",
+        "enemy_jungler": {
+            "champ": jg.champion,
+            "status": jg.status,
+            "last_seen": f"{jg.last_seen_label} {age}s ago" if age is not None else "never",
+            "predicted_side": jg.predicted_side,
+            "no_farm_for_s": jg.seconds_since_farm,
+            "lane_threat_pct": jg.lane_threat,
+        },
+        "next_danger_windows": [
+            f"{format_clock(w.start)}-{format_clock(w.end)} {w.label}" for w in c.danger_windows[:3]
+        ],
     }
 
 
@@ -192,6 +219,28 @@ def deterministic_fallback_callout(
 
     if question:
         q = question.lower()
+        coach = snapshot.coach
+        jgi = coach.jungler
+        if any(k in q for k in ("jungle", "jgl", "jg", "gank")) and jgi.champion:
+            if jgi.status == "dead":
+                return (
+                    f"{jgi.champion} is dead for {jgi.respawn_in} seconds. Play forward now.",
+                    "Enemy jungler respawn timer from the scoreboard.",
+                )
+            if jgi.last_seen_time is not None:
+                age = int(snapshot.game_time - jgi.last_seen_time)
+                lane_threat = jgi.lane_threat.get(coach.my_lane, 0)
+                return (
+                    f"{jgi.champion} was last seen {jgi.last_seen_label} {age} seconds ago. Gank danger on you is {coach.danger_level}.",
+                    f"Threat {lane_threat}% for {coach.my_lane}; predicted side {jgi.predicted_side}; status {jgi.status}.",
+                )
+            return (
+                f"No info on {jgi.champion} yet. Treat your lane as gankable and keep the wave on your side.",
+                "No sighting from events or minimap.",
+            )
+        if any(k in q for k in ("wave", "push", "freeze", "slow")) and coach.wave.headline:
+            return (f"{coach.wave.headline}.", " ".join(coach.wave.reasons[:2]))
+
         drag = next((o for o in snapshot.objectives if o.key == "dragon"), None)
         baron = next((o for o in snapshot.objectives if o.key == "baron"), None)
 

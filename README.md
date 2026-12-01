@@ -55,13 +55,27 @@ Voice callouts use **Microsoft Edge Neural TTS (`edge-tts`)** streamed in memory
 
 ---
 
-## Vanguard & Riot Policy Safety
+## Proactive Coach (wave calls, jungle tracking, gank danger)
 
-- **Zero memory reading, zero DLL injection, zero DirectX hooks, zero gameplay automation.**
-- Data comes exclusively from Riot's official local endpoint (`https://127.0.0.1:2999/liveclientdata/allgamedata`) and optional standard Windows screen capture (`mss`, the same class of OS display API used by OBS and Discord).
-- Intended strictly for **personal learning and macro practice** (also works with **League Replays** and **Practice Tool**). Do not distribute or monetize real-time tactical coaching apps in violation of Riot's Developer Policies.
+The coach no longer waits for objectives or kills. Every tick (1.5s) it recomputes a **Live Coach** panel and speaks up the moment something changes that you should act on. Proactive calls skip the LLM entirely, so they are voiced instantly.
 
----
+| Feature | What it does | Where the info comes from |
+| :--- | :--- | :--- |
+| **Wave call** | One of `PUSH`, `SLOW PUSH`, `FREEZE`, `CRASH & RECALL`, `ROTATE`, `PLAY SAFE` with a one-line reason. Examples: lane opponent dead or just bought → shove and hit tower; jungler can reach you and you're not ahead → freeze near your tower; 1,300g+ → stack the cannon wave, crash, recall; Dragon/Grubs/Herald in 50–100s → start a slow push for priority. | Lane opponent alive/dead/in base, enemy jungler threat, your HP/gold, gold & level diff, cannon clock, plates, objective timers |
+| **Enemy jungler tracker** | Last seen region and how long ago, status (`ON MINIMAP`, `FARMING`, `MISSING`, `IN BASE`, `DEAD`), predicted side. | Kill/assist events (where he just was), epic monsters, his CS (stops rising = not farming = likely ganking), item purchases (= he's in base), respawn timer, and your minimap capture |
+| **Minimap jungle tracking** | Finds red enemy champion icons on your captured minimap and recognises the jungler by his portrait (Data Dragon icons). Instantly calls "Viego shown their topside jungle, you're safe to push for ~20s" or "Viego spotted bot river, close to you, careful". | Minimap capture (enable it in the Minimap Vision panel, Borderless window mode) |
+| **Gank danger** | Danger level for your lane plus a threat % for every lane, based on travel time from his last-seen spot. Urgent voice warning when it turns HIGH. | All of the above |
+| **Gank danger timeline** | Upcoming windows: level-3 gank (2:15–2:50), full-clear gank (3:00–3:55, side predicted from where he started), "Viego can reach mid at 9:58", "back on the map after respawn", "likely near Dragon setup". | Standard clear timings, objective timers, sightings |
+
+Settings → **Proactive coach** lets you turn it off, force your role (Auto-detect only works in draft queues), and enable **Ranked-safe mode** (mutes automatic voice calls and wave/danger directives but keeps timers and jungler sightings).
+
+Try it in the Simulator: the scripted Viego starts bot side, stops farming before ganks, kills top at 10:00 and shows up on the "minimap" several times.
+
+## Riot Policy & Vanguard
+
+- **Vanguard:** zero memory reading, zero DLL injection, zero DirectX hooks, zero input automation. Data comes from Riot's official local endpoint (`https://127.0.0.1:2999/liveclientdata/allgamedata`), Riot's public Data Dragon CDN (champion icons) and standard Windows window/screen capture (the same API class OBS and Discord use). None of this is what Vanguard detects as cheating.
+- **Riot's third-party app policy is a separate question.** Riot's rules prohibit apps that "dictate player action based on the current game state" and that "draw conclusions for you during gameplay". Live wave calls and gank warnings fall into that category, so using them in ranked is against the policy and carries a risk to your account (Riot can act on "unauthorized services"). Fully within the rules: Practice Tool, replays, and reviewing games afterwards. **Ranked-safe mode** is there if you want to mute the directive parts per game.
+- Never track enemy summoner spell or ultimate cooldowns with this app; Riot explicitly bans that and RiftComms does not do it.
 
 ## Quick Start (Windows)
 

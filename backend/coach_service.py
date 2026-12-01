@@ -12,16 +12,20 @@ from fastapi import WebSocket
 from backend.ai_shotcaller import GeminiShotcaller
 from backend.config import Settings
 from backend.live_client import LiveClientPoller
+from backend.champion_icons import ChampionIconCache, champion_key
 from backend.macro_engine import MacroEngine
 from backend.minimap_capture import MinimapCapturer
+from backend.minimap_tracker import MinimapTracker
 from backend.models import (
     CalloutMessage,
     CalloutPriority,
+    CoachState,
     GameStateSnapshot,
     PublicConfig,
     RuntimeConfigPatch,
     TriggerEvent,
 )
+from backend.proactive import ProactiveCoach
 from backend.simulator import MatchSimulator
 from backend.tts_engine import TTSEngine
 
@@ -45,6 +49,11 @@ class CoachService:
         self.simulator = MatchSimulator(speed=settings.simulator_speed)
         self.macro = MacroEngine()
         self.capturer = MinimapCapturer()
+        self.proactive = ProactiveCoach()
+        self.minimap_tracker = MinimapTracker()
+        self.icon_cache = ChampionIconCache()
+        self._icon_task: asyncio.Task[None] | None = None
+        self._icon_roster: tuple[str, ...] = ()
         self.shotcaller = GeminiShotcaller(
             api_key=settings.gemini_api_key,
             model=settings.gemini_model,
@@ -98,6 +107,9 @@ class CoachService:
             minimap_region_right=s.minimap_region_right,
             minimap_region_bottom=s.minimap_region_bottom,
             simulator_speed=s.simulator_speed,
+            proactive_enabled=s.proactive_enabled,
+            ranked_safe_mode=s.ranked_safe_mode,
+            role_override=s.role_override,
         )
 
     async def update_config(self, patch: RuntimeConfigPatch) -> PublicConfig:
@@ -118,9 +130,10 @@ class CoachService:
 
         if "minimap_capture_enabled" in data and not self.settings.minimap_capture_enabled:
             self.capturer.clear_history()
+            self.minimap_tracker.reset()
 
         if source_changed:
-            self.macro.reset()
+            self._reset_match_state()
             self._last_game_time = -1.0
             if self.settings.data_source == "simulator":
                 self.simulator.reset()
@@ -129,8 +142,14 @@ class CoachService:
         await self.broadcast({"type": "config", "payload": cfg.model_dump()})
         return cfg
 
-    async def reset_simulator(self, start_time: float = 245.0) -> None:
+    def _reset_match_state(self) -> None:
         self.macro.reset()
+        self.proactive.reset()
+        self.minimap_tracker.reset()
+        self._icon_roster = ()
+
+    async def reset_simulator(self, start_time: float = 245.0) -> None:
+        self._reset_match_state()
         self.callouts.clear()
         self._last_game_time = -1.0
         self.simulator.reset(start_game_time=start_time)
@@ -212,14 +231,14 @@ class CoachService:
                 last_ai_error=self.shotcaller.last_error,
             )
             self.latest_raw = None
-            self.macro.reset()
+            self._reset_match_state()
             self._last_game_time = -1.0
             await self.broadcast({"type": "state", "payload": self.latest_snapshot.model_dump()})
             return
 
         game_time = float((raw.get("gameData") or {}).get("gameTime") or 0.0)
         if self._last_game_time > 30 and game_time + 10 < self._last_game_time:
-            self.macro.reset()
+            self._reset_match_state()
         self._last_game_time = game_time
 
         snapshot = self.macro.parse_snapshot(
@@ -230,6 +249,29 @@ class CoachService:
             ai_status=self.shotcaller.ai_status,
             last_ai_error=self.shotcaller.last_error,
         )
+        # --- Proactive coaching layer (runs every tick) ---
+        extras = None
+        if self.settings.proactive_enabled:
+            icons = None
+            tracking = False
+            if self.settings.minimap_capture_enabled and has_valid_minimap:
+                self._ensure_icon_templates(snapshot, raw)
+                icons = self.minimap_tracker.process(self.capturer.latest_frame(), game_time)
+                tracking = True
+            sim_sighting = self.simulator.get_jungler_sighting() if source == "simulator" else None
+            coach_state, extras = self.proactive.update(
+                snapshot,
+                raw,
+                icons=icons,
+                minimap_tracking=tracking or sim_sighting is not None,
+                simulated_sighting=sim_sighting,
+                role_override=self.settings.role_override,
+                ranked_safe=self.settings.ranked_safe_mode,
+            )
+            snapshot.coach = coach_state
+        else:
+            snapshot.coach = CoachState(enabled=False)
+
         self.latest_snapshot = snapshot
         self.latest_raw = raw
 
@@ -239,14 +281,38 @@ class CoachService:
             snapshot,
             raw,
             cooldown_seconds=self.settings.callout_cooldown_seconds,
+            extra_candidates=extras,
         )
+        if self.settings.ranked_safe_mode:
+            triggers = []  # ranked-safe: no unprompted voice calls
+        self.proactive.confirm(triggers)
         for trigger in triggers:
+            if trigger.skip_ai:
+                await self._dispatch_callout(snapshot, trigger=trigger)
+                continue
             vision_composite = (
                 await asyncio.to_thread(self.capturer.build_vision_composite, snapshot.active_team)
                 if (self.settings.minimap_capture_enabled and has_valid_minimap)
                 else None
             )
             await self._dispatch_callout(snapshot, trigger=trigger, minimap_jpeg=vision_composite)
+
+    def _ensure_icon_templates(self, snapshot: GameStateSnapshot, raw: dict[str, Any]) -> None:
+        """Downloads enemy champion icons (Data Dragon) once per game for minimap identification."""
+        enemies = [p for p in snapshot.players if p.team != snapshot.active_team]
+        roster = tuple(sorted(p.champion for p in enemies))
+        if not roster or roster == self._icon_roster:
+            return
+        if self._icon_task and not self._icon_task.done():
+            return
+        self._icon_roster = roster
+        champs = {p.champion: champion_key(p.champion, p.champion_key) for p in enemies}
+
+        async def _load() -> None:
+            templates = await self.icon_cache.load_templates(champs)
+            self.minimap_tracker.set_templates(templates)
+
+        self._icon_task = asyncio.create_task(_load())
 
     async def ask_coach(self, question: str) -> CalloutMessage:
         snapshot = self.latest_snapshot
@@ -299,14 +365,24 @@ class CoachService:
         minimap_jpeg: bytes | None = None,
     ) -> CalloutMessage:
         recent_texts = [f"[{int(c.game_time//60):02d}:{int(c.game_time%60):02d}] {c.text}" for c in list(self.callouts)[:4]]
-        text, reason, prio_str, provider, latency_ms = await self.shotcaller.generate_callout(
-            snapshot=snapshot,
-            player_style=self.settings.player_style,
-            trigger=trigger,
-            question=question,
-            minimap_jpeg=minimap_jpeg,
-            recent_callouts=recent_texts,
-        )
+        if trigger and trigger.skip_ai and trigger.spoken and not question:
+            # Time-critical proactive call: speak instantly, no LLM round-trip
+            text, reason, prio_str, provider, latency_ms = (
+                trigger.spoken,
+                trigger.reason,
+                trigger.category,
+                "proactive-coach",
+                0,
+            )
+        else:
+            text, reason, prio_str, provider, latency_ms = await self.shotcaller.generate_callout(
+                snapshot=snapshot,
+                player_style=self.settings.player_style,
+                trigger=trigger,
+                question=question,
+                minimap_jpeg=minimap_jpeg,
+                recent_callouts=recent_texts,
+            )
 
         # Keep UI immediately informed if Gemini hit an API error
         self.latest_snapshot.ai_status = self.shotcaller.ai_status  # type: ignore[assignment]

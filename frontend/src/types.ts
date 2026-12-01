@@ -1,10 +1,75 @@
 export type CalloutPriority = "urgent" | "macro" | "tempo" | "qa";
 export type DataSourceMode = "live" | "simulator";
 export type PlayerStyle = "aggressive" | "balanced" | "scaling";
+export type RoleOverride = "AUTO" | "TOP" | "JUNGLE" | "MIDDLE" | "BOTTOM" | "UTILITY";
+export type WaveAction =
+  | "PUSH"
+  | "SLOW_PUSH"
+  | "FREEZE"
+  | "CRASH_RECALL"
+  | "HOLD"
+  | "ROTATE"
+  | "PLAY_SAFE"
+  | "NONE";
+
+export interface MinimapMarker {
+  x: number;
+  y: number;
+  radius: number;
+  region: string;
+  champion: string;
+  is_jungler: boolean;
+  confidence: number;
+}
+
+export interface DangerWindow {
+  start: number;
+  end: number;
+  label: string;
+  lanes: string[];
+  severity: "low" | "medium" | "high";
+}
+
+export interface JunglerIntel {
+  champion: string;
+  status: "unknown" | "visible" | "farming" | "missing" | "dead" | "in_base";
+  last_seen_region: string;
+  last_seen_label: string;
+  last_seen_time: number | null;
+  last_seen_source: string;
+  predicted_side: "TOP" | "BOT" | "UNKNOWN";
+  seconds_since_farm: number | null;
+  respawn_in: number;
+  level: number;
+  lane_threat: Record<string, number>;
+  notes: string[];
+}
+
+export interface WaveAdvice {
+  action: WaveAction;
+  headline: string;
+  reasons: string[];
+  lane: string;
+}
+
+export interface CoachState {
+  enabled: boolean;
+  ranked_safe: boolean;
+  my_lane: string;
+  danger_level: "low" | "medium" | "high";
+  danger_score: number;
+  danger_reasons: string[];
+  wave: WaveAdvice;
+  jungler: JunglerIntel;
+  danger_windows: DangerWindow[];
+  minimap_markers: MinimapMarker[];
+  minimap_tracking: boolean;
+}
 
 export interface PlayerSnapshot {
   riot_id: string;
   champion: string;
+  champion_key: string;
   team: "ORDER" | "CHAOS";
   position: string;
   level: number;
@@ -99,6 +164,7 @@ export interface GameStateSnapshot {
   minimap_status: string;
   ai_status: "live_ai" | "offline_no_key" | "api_error";
   last_ai_error: string | null;
+  coach: CoachState;
 }
 
 export interface CalloutMessage {
@@ -133,6 +199,9 @@ export interface PublicConfig {
   minimap_region_right: number;
   minimap_region_bottom: number;
   simulator_speed: number;
+  proactive_enabled: boolean;
+  ranked_safe_mode: boolean;
+  role_override: RoleOverride;
 }
 
 export interface RuntimeConfigPatch {
@@ -151,6 +220,9 @@ export interface RuntimeConfigPatch {
   minimap_region_right?: number;
   minimap_region_bottom?: number;
   simulator_speed?: number;
+  proactive_enabled?: boolean;
+  ranked_safe_mode?: boolean;
+  role_override?: RoleOverride;
 }
 
 export function formatClock(seconds: number | null | undefined): string {

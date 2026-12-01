@@ -50,6 +50,32 @@ const DEFAULT_STATE: GameStateSnapshot = {
   minimap_status: "",
   ai_status: "offline_no_key",
   last_ai_error: null,
+  coach: {
+    enabled: true,
+    ranked_safe: false,
+    my_lane: "",
+    danger_level: "low",
+    danger_score: 0,
+    danger_reasons: [],
+    wave: { action: "NONE", headline: "", reasons: [], lane: "" },
+    jungler: {
+      champion: "",
+      status: "unknown",
+      last_seen_region: "",
+      last_seen_label: "",
+      last_seen_time: null,
+      last_seen_source: "",
+      predicted_side: "UNKNOWN",
+      seconds_since_farm: null,
+      respawn_in: 0,
+      level: 1,
+      lane_threat: {},
+      notes: [],
+    },
+    danger_windows: [],
+    minimap_markers: [],
+    minimap_tracking: false,
+  },
 };
 
 function playCommsChime(urgent: boolean) {
