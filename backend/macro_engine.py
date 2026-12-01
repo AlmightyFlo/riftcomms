@@ -3,6 +3,13 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from backend.map_state import (
+    classify_archetype,
+    compute_lane_matchups,
+    compute_wave_clock,
+    parse_turret_structures,
+    summarize_recent_events,
+)
 from backend.models import GameStateSnapshot, ObjectiveTimer, PlayerSnapshot, TriggerEvent
 
 # Standard Summoner's Rift objective timings (seconds)
@@ -16,6 +23,8 @@ HERALD_SPAWN = 900              # 15:00
 BARON_FIRST_SPAWN = 1200        # 20:00
 BARON_RESPAWN = 360             # 06:00
 
+SUMMONERS_RIFT_MODES = {"CLASSIC", "PRACTICETOOL", "SWIFTPLAY", "ULTBOOK", "URF"}
+
 
 def format_clock(seconds: float) -> str:
     total = max(0, int(seconds))
@@ -23,11 +32,11 @@ def format_clock(seconds: float) -> str:
 
 
 class MacroEngine:
-    """Deterministic state parser, objective timer tracker, and macro trigger detector.
+    """High-IQ deterministic state parser, map/wave tracker, and situational trigger engine.
 
-    Converts raw Riot Live Client Data API JSON into structured GameStateSnapshot
-    objects and emits high-signal TriggerEvents only when a meaningful macro
-    decision window opens—preventing LLM spam during quiet laning.
+    Parses full Summoner's Rift telemetry (turret layout, lane-by-lane gold diffs,
+    completed items, summoner spells, wave/cannon clock, death counts, momentum)
+    and fires only high-signal, contextually valid TriggerEvents.
     """
 
     def __init__(self) -> None:
@@ -38,15 +47,20 @@ class MacroEngine:
         self._last_callout_wall_time: float = 0.0
         self._last_recall_alert_game_time: float = -999.0
         self._last_numbers_alert_game_time: float = -999.0
+        self._last_disadvantage_alert_game_time: float = -999.0
         self._last_jg_dead_alert_game_time: float = -999.0
+        self._last_respawn_plan_game_time: float = -999.0
         self._seen_enemy_items: dict[str, set[str]] = {}
         self._seen_event_ids: set[int] = set()
+        self._initialized_items: bool = False
 
     def parse_snapshot(
         self,
         raw: dict[str, Any],
         source: str = "live",
         minimap_b64: str | None = None,
+        ai_status: str = "offline_no_key",
+        last_ai_error: str | None = None,
     ) -> GameStateSnapshot:
         game_data = raw.get("gameData") or {}
         game_time = float(game_data.get("gameTime") or 0.0)
@@ -66,10 +80,17 @@ class MacroEngine:
         cur_hp = float(champ_stats.get("currentHealth") or max_hp)
         hp_pct = max(0, min(100, int(round((cur_hp / max(1.0, max_hp)) * 100))))
 
+        max_res = float(champ_stats.get("resourceMax") or 0.0)
+        cur_res = float(champ_stats.get("resourceValue") or 0.0)
+        res_pct = 100 if max_res <= 1.0 else max(0, min(100, int(round((cur_res / max_res) * 100))))
+
         players: list[PlayerSnapshot] = []
         active_team: str = "ORDER"
         active_champion = ""
         active_position = ""
+        active_is_dead = False
+        active_respawn_timer = 0.0
+        active_has_tp = False
 
         for p in raw.get("allPlayers") or []:
             riot_id = str(p.get("riotId") or p.get("summonerName") or "")
@@ -77,6 +98,11 @@ class MacroEngine:
             scores = p.get("scores") or {}
             items_raw = p.get("items") or []
             item_names = [str(it.get("displayName")) for it in items_raw if it.get("displayName")]
+            completed_items = [
+                str(it.get("displayName"))
+                for it in items_raw
+                if it.get("displayName") and int(it.get("price") or 0) >= 2200
+            ]
             item_gold = sum(int(it.get("price") or 0) * max(1, int(it.get("count") or 1)) for it in items_raw)
             spells_raw = p.get("summonerSpells") or {}
             spells = [
@@ -99,6 +125,7 @@ class MacroEngine:
                 is_dead=bool(p.get("isDead") or False),
                 respawn_timer=float(p.get("respawnTimer") or 0.0),
                 items=item_names,
+                completed_items=completed_items,
                 item_gold_value=item_gold,
                 summoner_spells=spells,
             )
@@ -112,17 +139,24 @@ class MacroEngine:
                 active_team = team
                 active_champion = snap.champion
                 active_position = snap.position
+                active_is_dead = snap.is_dead
+                active_respawn_timer = snap.respawn_timer
+                active_has_tp = any("teleport" in s.lower() for s in spells)
 
         if not active_champion and players:
-            # Replay / spectator mode omits activePlayer; default perspective to first ORDER player
             fallback_player = next((p for p in players if p.team == "ORDER"), players[0])
             active_team = fallback_player.team
             active_champion = fallback_player.champion
             active_position = fallback_player.position
             active_name = active_name or fallback_player.riot_id
+            active_is_dead = fallback_player.is_dead
+            active_respawn_timer = fallback_player.respawn_timer
+            active_has_tp = any("teleport" in s.lower() for s in fallback_player.summoner_spells)
 
-        player_team_map = {p.riot_id: p.team for p in players}
-        player_team_map.update({p.riot_id.split("#")[0]: p.team for p in players})
+        player_info: dict[str, tuple[str, str]] = {}
+        for p in players:
+            player_info[p.riot_id] = (p.champion, p.team)
+            player_info[p.riot_id.split("#")[0]] = (p.champion, p.team)
 
         events = (raw.get("events") or {}).get("Events") or []
         ally_dragons = 0
@@ -141,7 +175,8 @@ class MacroEngine:
             name = str(ev.get("EventName") or "")
             ev_time = float(ev.get("EventTime") or 0.0)
             killer = str(ev.get("KillerName") or "")
-            killer_team = player_team_map.get(killer) or player_team_map.get(killer.split("#")[0])
+            k_info = player_info.get(killer) or player_info.get(killer.split("#")[0])
+            killer_team = k_info[1] if k_info else None
 
             if name == "DragonKill":
                 last_dragon_kill = ev_time
@@ -161,7 +196,6 @@ class MacroEngine:
                 last_baron_kill = ev_time
             elif name == "TurretKilled":
                 turret_name = str(ev.get("TurretKilled") or "")
-                # T1 turrets belong to ORDER (Blue), T2 turrets belong to CHAOS (Red)
                 if "T2_" in turret_name:
                     if active_team == "ORDER":
                         ally_towers += 1
@@ -179,6 +213,14 @@ class MacroEngine:
 
         ally_kills = sum(p.kills for p in players if p.team == active_team)
         enemy_kills = sum(p.kills for p in players if p.team != active_team)
+        ally_team_gold = sum(p.item_gold_value for p in players if p.team == active_team)
+        enemy_team_gold = sum(p.item_gold_value for p in players if p.team != active_team)
+
+        lanes = parse_turret_structures(events, active_team)
+        matchups, strong_side, weak_side = compute_lane_matchups(players, active_team)
+        wave_clock = compute_wave_clock(game_time)
+        recent_events = summarize_recent_events(events, game_time, player_info, active_team)
+        archetype = classify_archetype(active_champion, active_position)
 
         objectives = self._compute_objectives(
             game_time=game_time,
@@ -201,20 +243,37 @@ class MacroEngine:
             active_champion=active_champion,
             active_team="CHAOS" if active_team == "CHAOS" else "ORDER",
             active_position=active_position,
+            active_archetype=archetype,
             active_level=active_level,
+            active_is_dead=active_is_dead,
+            active_respawn_timer=active_respawn_timer,
+            active_has_tp=active_has_tp,
             current_gold=current_gold,
             current_hp_pct=hp_pct,
+            current_resource_pct=res_pct,
             ally_kills=ally_kills,
             enemy_kills=enemy_kills,
+            ally_team_item_gold=ally_team_gold,
+            enemy_team_item_gold=enemy_team_gold,
             ally_towers_taken=ally_towers,
             enemy_towers_taken=enemy_towers,
             ally_dragons=ally_dragons,
             enemy_dragons=enemy_dragons,
             ally_grubs=ally_grubs,
             enemy_grubs=enemy_grubs,
+            strong_side=strong_side,
+            weak_side=weak_side,
+            lanes=lanes,
+            matchups=matchups,
+            wave_clock=wave_clock,
+            recent_events=recent_events,
             players=players,
             objectives=objectives,
             minimap_preview_b64=minimap_b64,
+            ai_status="live_ai"
+            if ai_status == "live_ai"
+            else ("api_error" if ai_status == "api_error" else "offline_no_key"),
+            last_ai_error=last_ai_error,
         )
 
     def _compute_objectives(
@@ -236,11 +295,7 @@ class MacroEngine:
         has_soul = ally_dragons >= 4 or enemy_dragons >= 4
         dragon_name = "Elder Dragon" if has_soul else "Dragon"
         dragon_respawn = ELDER_RESPAWN if has_soul else DRAGON_RESPAWN
-        if last_dragon_kill is None:
-            next_drag = DRAGON_FIRST_SPAWN
-        else:
-            next_drag = int(last_dragon_kill + dragon_respawn)
-
+        next_drag = DRAGON_FIRST_SPAWN if last_dragon_kill is None else int(last_dragon_kill + dragon_respawn)
         drag_rem = max(0, int(next_drag - game_time))
         soul_detail = (
             "Elder Execute Buff"
@@ -253,7 +308,7 @@ class MacroEngine:
             ObjectiveTimer(
                 key="dragon",
                 name=dragon_name,
-                status="up" if drag_rem == 0 else ("spawning_soon" if drag_rem <= 60 else "countdown"),
+                status="up" if drag_rem == 0 else ("spawning_soon" if drag_rem <= 65 else "countdown"),
                 seconds_remaining=drag_rem,
                 next_spawn_time=next_drag,
                 ally_count=ally_dragons,
@@ -264,12 +319,10 @@ class MacroEngine:
 
         # 2. Voidgrubs (06:00 -> 14:45)
         if game_time >= GRUBS_DESPAWN or grubs_killed_count >= 3:
-            grub_status = "expired"
-            grub_rem = None
+            grub_status, grub_rem = "expired", None
             grub_detail = "Cleared" if grubs_killed_count >= 3 else "Despawned"
         elif game_time >= GRUBS_FIRST_SPAWN:
-            grub_status = "up"
-            grub_rem = 0
+            grub_status, grub_rem = "up", 0
             grub_detail = f"{3 - grubs_killed_count} remaining"
         else:
             grub_rem = int(GRUBS_FIRST_SPAWN - game_time)
@@ -290,12 +343,10 @@ class MacroEngine:
 
         # 3. Rift Herald (15:00 -> 20:00)
         if herald_killed or game_time >= BARON_FIRST_SPAWN:
-            herald_status = "expired"
-            herald_rem = None
+            herald_status, herald_rem = "expired", None
             herald_detail = "Taken" if herald_killed else "Despawned"
         elif game_time >= HERALD_SPAWN:
-            herald_status = "up"
-            herald_rem = 0
+            herald_status, herald_rem = "up", 0
             herald_detail = "Live in pit"
         else:
             herald_rem = int(HERALD_SPAWN - game_time)
@@ -319,7 +370,7 @@ class MacroEngine:
             ObjectiveTimer(
                 key="baron",
                 name="Baron Nashor",
-                status="up" if baron_rem == 0 else ("spawning_soon" if baron_rem <= 60 else "countdown"),
+                status="up" if baron_rem == 0 else ("spawning_soon" if baron_rem <= 65 else "countdown"),
                 seconds_remaining=baron_rem,
                 next_spawn_time=next_baron,
                 detail="Live in pit" if baron_rem == 0 else f"At {format_clock(next_baron)}",
@@ -328,9 +379,7 @@ class MacroEngine:
 
         # 5. Turret Plates (fall at 14:00)
         if game_time >= PLATES_FALL_TIME:
-            plate_status = "expired"
-            plate_rem = None
-            plate_detail = "Plates fallen"
+            plate_status, plate_rem, plate_detail = "expired", None, "Plates fallen"
         else:
             plate_rem = int(PLATES_FALL_TIME - game_time)
             plate_status = "spawning_soon" if plate_rem <= 60 else "countdown"
@@ -356,25 +405,85 @@ class MacroEngine:
         now_wall: float | None = None,
     ) -> list[TriggerEvent]:
         """Evaluates the current snapshot and returns at most one highest-priority
-        actionable TriggerEvent (respecting anti-spam cooldowns).
+        contextually valid TriggerEvent.
         """
-        sr_modes = {"CLASSIC", "PRACTICETOOL", "SWIFTPLAY", "ULTBOOK", "URF"}
-        if not snapshot.connected or snapshot.game_mode not in sr_modes:
+        if not snapshot.connected or snapshot.game_mode not in SUMMONERS_RIFT_MODES:
             return []
 
         now = now_wall if now_wall is not None else time.monotonic()
         t = snapshot.game_time
         candidates: list[TriggerEvent] = []
 
+        allies = [p for p in snapshot.players if p.team == snapshot.active_team]
+        enemies = [p for p in snapshot.players if p.team != snapshot.active_team]
+        dead_allies = [p for p in allies if p.is_dead and p.respawn_timer >= 10]
+        dead_enemies = [p for p in enemies if p.is_dead and p.respawn_timer >= 12]
         obj_map = {o.key: o for o in snapshot.objectives}
 
-        # 1. Enemy jungler down -> Urgent cross-map/objective window
-        enemies = [p for p in snapshot.players if p.team != snapshot.active_team]
+        # Seed seen enemy items silently on first snapshot so mid-game reconnects don't spam
+        if not self._initialized_items:
+            for e in enemies:
+                self._seen_enemy_items[e.champion] = set(e.completed_items)
+            self._initialized_items = True
+
+        # 0. Player is dead -> ONLY fire a Respawn Plan when 3-8s left (never tell a dead player to push/reset!)
+        if snapshot.active_is_dead:
+            if (
+                2.0 <= snapshot.active_respawn_timer <= 8.5
+                and (t - self._last_respawn_plan_game_time) >= 40
+            ):
+                self._last_respawn_plan_game_time = t
+                candidates.append(
+                    TriggerEvent(
+                        event_key=f"respawn_plan_{int(t // 40)}",
+                        category="macro",
+                        summary=(
+                            f"You respawn in {int(snapshot.active_respawn_timer)}s with {snapshot.current_gold}g. "
+                            "Call the exact lane or objective to path toward straight out of base."
+                        ),
+                        game_time=t,
+                        urgent=False,
+                    )
+                )
+            return self._select_with_cooldown(candidates, cooldown_seconds, now)
+
+        # 1. Disadvantage / Cross-Map Trade alert (2+ allies dead while objective is live/soon)
+        live_major = [
+            o
+            for o in snapshot.objectives
+            if o.key in ("dragon", "baron", "herald")
+            and (o.status == "up" or (o.seconds_remaining is not None and o.seconds_remaining <= 35))
+        ]
+        if (
+            len(dead_allies) >= 2
+            and len(dead_enemies) == 0
+            and live_major
+            and (t - self._last_disadvantage_alert_game_time) >= 45
+        ):
+            self._last_disadvantage_alert_game_time = t
+            obj_name = live_major[0].name
+            dead_names = ", ".join(f"{p.champion}({int(p.respawn_timer)}s)" for p in dead_allies)
+            candidates.append(
+                TriggerEvent(
+                    event_key=f"give_and_trade_{int(t // 45)}",
+                    category="urgent",
+                    summary=(
+                        f"OUTNUMBERED: {len(dead_allies)} allies dead ({dead_names}) with {obj_name} contested. "
+                        "Do NOT facecheck/contest; call exact cross-map trade (side T2 tower, opposite camps, or wave defense)."
+                    ),
+                    game_time=t,
+                    urgent=True,
+                )
+            )
+
+        # 2. Enemy jungler down -> Urgent Smite-advantage objective / invade window
         enemy_jg = next((p for p in enemies if p.position == "JUNGLE" or "Smite" in p.summoner_spells), None)
+        ally_jg = next((p for p in allies if p.position == "JUNGLE" or "Smite" in p.summoner_spells), None)
         if (
             enemy_jg
             and enemy_jg.is_dead
             and enemy_jg.respawn_timer >= 15
+            and len(dead_allies) <= 1
             and (t - self._last_jg_dead_alert_game_time) >= 45
         ):
             live_objs = [
@@ -382,38 +491,44 @@ class MacroEngine:
                 for o in snapshot.objectives
                 if o.key in ("dragon", "grubs", "herald", "baron")
                 and o.status in ("up", "spawning_soon")
-                and (o.seconds_remaining or 0) <= 30
+                and (o.seconds_remaining or 0) <= 25
             ]
             if live_objs or t >= 240:
                 self._last_jg_dead_alert_game_time = t
-                target_str = ", ".join(live_objs) if live_objs else "invade or river control"
+                ally_smite_note = "Ally jungler is ALIVE with Smite." if (ally_jg and not ally_jg.is_dead) else "Ally jungler is ALSO dead."
+                target_str = ", ".join(live_objs) if live_objs else "top/bot river control or enemy jungle camps"
                 candidates.append(
                     TriggerEvent(
                         event_key=f"enemy_jg_down_{int(t // 45)}",
                         category="urgent",
-                        summary=f"Enemy jungler {enemy_jg.champion} dead for {int(enemy_jg.respawn_timer)}s; open window for {target_str}.",
+                        summary=(
+                            f"Enemy jungler {enemy_jg.champion} dead for {int(enemy_jg.respawn_timer)}s. "
+                            f"{ally_smite_note} Window for {target_str}."
+                        ),
                         game_time=t,
                         urgent=True,
-                        context_notes=[f"No enemy Smite for {int(enemy_jg.respawn_timer)}s."],
                     )
                 )
 
-        # 2. Multi-enemy numbers advantage (2+ dead)
-        dead_enemies = [p for p in enemies if p.is_dead and p.respawn_timer >= 14]
-        if len(dead_enemies) >= 2 and (t - self._last_numbers_alert_game_time) >= 50:
+        # 3. Multi-enemy numbers advantage (2+ enemies dead while our team is mostly alive)
+        if (
+            len(dead_enemies) >= 2
+            and len(dead_allies) < len(dead_enemies)
+            and (t - self._last_numbers_alert_game_time) >= 50
+        ):
             self._last_numbers_alert_game_time = t
-            names = ", ".join(p.champion for p in dead_enemies)
+            names = ", ".join(f"{p.champion}({int(p.respawn_timer)}s)" for p in dead_enemies)
             candidates.append(
                 TriggerEvent(
                     event_key=f"numbers_adv_{int(t // 50)}",
                     category="urgent",
-                    summary=f"Numbers advantage: {len(dead_enemies)} enemies dead ({names}). Convert tempo into tower or neutral objective.",
+                    summary=f"NUMBERS ADVANTAGE: {len(dead_enemies)} enemies dead ({names}). Pick the highest-value conversion (Baron/Dragon/open T1 or T2 tower).",
                     game_time=t,
                     urgent=True,
                 )
             )
 
-        # 3. Objective setup timers (60s and 30s windows)
+        # 4. Objective setup windows WITH real recall-timing math (60s reset window vs 28s position window)
         dragon = obj_map.get("dragon")
         if dragon and dragon.next_spawn_time and dragon.seconds_remaining is not None:
             for window in (60, 28):
@@ -421,11 +536,12 @@ class MacroEngine:
                 if 0 < dragon.seconds_remaining <= window and key not in self._fired_once:
                     self._fired_once.add(key)
                     urgent = window <= 30 or dragon.detail == "SOUL POINT" or dragon.name == "Elder Dragon"
+                    recall_note = self._build_objective_prep_note(snapshot, dragon.seconds_remaining, side="BOT")
                     candidates.append(
                         TriggerEvent(
                             event_key=key,
                             category="urgent" if urgent else "macro",
-                            summary=f"{dragon.name} spawns in {dragon.seconds_remaining}s ({dragon.detail}). Time wave crash, recall spend, and river vision.",
+                            summary=f"{dragon.name} spawns in {dragon.seconds_remaining}s ({dragon.detail}). {recall_note}",
                             game_time=t,
                             urgent=urgent,
                         )
@@ -437,11 +553,12 @@ class MacroEngine:
                 key = f"baron_{baron.next_spawn_time}_{window}"
                 if 0 < baron.seconds_remaining <= window and key not in self._fired_once:
                     self._fired_once.add(key)
+                    recall_note = self._build_objective_prep_note(snapshot, baron.seconds_remaining, side="TOP")
                     candidates.append(
                         TriggerEvent(
                             event_key=key,
                             category="urgent" if window <= 30 else "macro",
-                            summary=f"Baron Nashor spawns in {baron.seconds_remaining}s. Prep mid prio, side wave push, and top river wards.",
+                            summary=f"Baron Nashor spawns in {baron.seconds_remaining}s. {recall_note}",
                             game_time=t,
                             urgent=window <= 30,
                         )
@@ -456,7 +573,7 @@ class MacroEngine:
                     TriggerEvent(
                         event_key=key,
                         category="macro",
-                        summary=f"Voidgrubs spawn in {grubs.seconds_remaining}s. Look for top/mid wave prio to rotate first.",
+                        summary=f"Voidgrubs spawn in {grubs.seconds_remaining}s (top river). Give a role-specific call for {snapshot.active_position or 'your lane'}.",
                         game_time=t,
                     )
                 )
@@ -470,12 +587,12 @@ class MacroEngine:
                     TriggerEvent(
                         event_key=key,
                         category="macro",
-                        summary=f"Rift Herald spawns in {herald.seconds_remaining}s. Set up mid push and top river vision.",
+                        summary=f"Rift Herald spawns in {herald.seconds_remaining}s (top river). Role={snapshot.active_position}, TP={snapshot.active_has_tp}.",
                         game_time=t,
                     )
                 )
 
-        # 4. Turret plates falling soon (13:15)
+        # 5. Turret plates falling soon (13:15)
         plates = obj_map.get("plates")
         if plates and plates.seconds_remaining is not None and 0 < plates.seconds_remaining <= 45:
             key = "plates_falling_45"
@@ -485,85 +602,114 @@ class MacroEngine:
                     TriggerEvent(
                         event_key=key,
                         category="tempo",
-                        summary=f"Turret plates fall in {plates.seconds_remaining}s. Cash in last plate or take a clean tempo reset.",
+                        summary=f"Turret plates fall in {plates.seconds_remaining}s. Gold={snapshot.current_gold}g, HP={snapshot.current_hp_pct}%. Decide whether to take final plate or early reset.",
                         game_time=t,
                     )
                 )
 
-        # 5. First outer tower destroyed -> Bot/Mid swap macro check
+        # 6. Exact Turret Destroyed -> Lane-specific rotation/swap call
         events = (raw.get("events") or {}).get("Events") or []
         for ev in events:
             ev_id = int(ev.get("EventID") or -1)
             if ev_id in self._seen_event_ids:
                 continue
             self._seen_event_ids.add(ev_id)
-            if ev.get("EventName") == "TurretKilled" and "first_tower_swap" not in self._fired_once:
-                self._fired_once.add("first_tower_swap")
-                candidates.append(
-                    TriggerEvent(
-                        event_key="first_tower_swap",
-                        category="macro",
-                        summary="First turret just fell. Re-evaluate lane assignments (bot rotate mid, solo laners catch side waves).",
-                        game_time=t,
+            if ev.get("EventName") == "TurretKilled":
+                tname = str(ev.get("TurretKilled") or "")
+                lane_label = "TOP" if "_L_" in tname else ("MID" if "_C_" in tname else ("BOT" if "_R_" in tname else "outer"))
+                is_enemy_tower = ("T2_" in tname and snapshot.active_team == "ORDER") or ("T1_" in tname and snapshot.active_team == "CHAOS")
+                owner_str = "Enemy" if is_enemy_tower else "Ally"
+                if "first_tower_swap" not in self._fired_once:
+                    self._fired_once.add("first_tower_swap")
+                    candidates.append(
+                        TriggerEvent(
+                            event_key="first_tower_swap",
+                            category="macro",
+                            summary=(
+                                f"{owner_str} {lane_label} outer turret just fell. "
+                                f"Call the exact lane swap for {snapshot.active_champion} ({snapshot.active_position}, TP={snapshot.active_has_tp})."
+                            ),
+                            game_time=t,
+                        )
                     )
-                )
 
-        # 6. Enemy major item completion spike (price >= 2600g)
-        for enemy_raw in raw.get("allPlayers") or []:
-            team = "CHAOS" if enemy_raw.get("team") == "CHAOS" else "ORDER"
-            if team == snapshot.active_team:
-                continue
-            champ = str(enemy_raw.get("championName") or "Enemy")
-            known = self._seen_enemy_items.setdefault(champ, set())
-            for it in enemy_raw.get("items") or []:
-                item_name = str(it.get("displayName") or "")
-                price = int(it.get("price") or 0)
-                if item_name and price >= 2600 and item_name not in known:
+        # 7. Enemy completed legendary item spike
+        for enemy in enemies:
+            known = self._seen_enemy_items.setdefault(enemy.champion, set())
+            for item_name in enemy.completed_items:
+                if item_name not in known:
                     known.add(item_name)
-                    # Avoid firing on initial snapshot when connecting mid-game
-                    if len(self._seen_event_ids) > 0 and t >= 300:
+                    if t >= 300:
+                        is_my_laner = enemy.position and enemy.position == snapshot.active_position
+                        scope = "YOUR LANE OPPONENT" if is_my_laner else f"Enemy {enemy.position or ''}"
                         candidates.append(
                             TriggerEvent(
-                                event_key=f"enemy_spike_{champ}_{item_name}",
+                                event_key=f"enemy_spike_{enemy.champion}_{item_name}",
                                 category="tempo",
-                                summary=f"Enemy {champ} just completed {item_name}. Respect their combat spike before forcing skirmishes.",
+                                summary=f"{scope} {enemy.champion} just completed {item_name} (you have {snapshot.current_gold}g unspent). Advise combat/reset discipline.",
                                 game_time=t,
                             )
                         )
 
-        # 7. Active player high unspent gold breakpoint
-        active_player = next(
-            (p for p in snapshot.players if p.champion == snapshot.active_champion and p.team == snapshot.active_team),
-            None,
+        # 8. Gold recall breakpoint (only when alive, NOT right as an objective is <35s away, and wave-aware)
+        imminent_obj = any(
+            o.key in ("dragon", "baron") and o.seconds_remaining is not None and 0 < o.seconds_remaining < 35
+            for o in snapshot.objectives
         )
-        is_alive = not (active_player.is_dead if active_player else False)
         if (
-            is_alive
+            not imminent_obj
             and t >= 210
-            and snapshot.current_gold >= 1450
+            and (snapshot.current_gold >= 1450 or (snapshot.current_gold >= 1050 and snapshot.current_hp_pct < 42))
             and (t - self._last_recall_alert_game_time) >= 120
         ):
             self._last_recall_alert_game_time = t
+            wc = snapshot.wave_clock
+            wave_note = (
+                f"Next wave in {wc.next_wave_in_sec}s is a CANNON wave (great crash/recall timing)."
+                if wc.is_next_wave_cannon
+                else f"Next wave spawns in {wc.next_wave_in_sec}s."
+            )
             candidates.append(
                 TriggerEvent(
                     event_key=f"gold_recall_{int(t // 120)}",
                     category="tempo",
-                    summary=f"Sitting on {snapshot.current_gold}g unspent gold. Crash next wave and reset before fighting.",
+                    summary=f"You hold {snapshot.current_gold}g unspent at {snapshot.current_hp_pct}% HP. {wave_note} Call clean reset window.",
                     game_time=t,
                 )
             )
 
+        return self._select_with_cooldown(candidates, cooldown_seconds, now)
+
+    def _build_objective_prep_note(self, snapshot: GameStateSnapshot, sec_remaining: int, side: str) -> str:
+        needs_reset = snapshot.current_gold >= 1050 or snapshot.current_hp_pct < 55
+        if sec_remaining >= 45:
+            if needs_reset:
+                return (
+                    f"Recall window IS OPEN (~34s recall+walk). Player has {snapshot.current_gold}g and "
+                    f"{snapshot.current_hp_pct}% HP -> crash wave and reset NOW to arrive on time."
+                )
+            return (
+                f"Player only has {snapshot.current_gold}g and {snapshot.current_hp_pct}% HP (healthy). "
+                "Do NOT tell them to base; call lane push, river vision, or opposite-side TP pressure."
+            )
+        # <= 30s left -> too late to recall!
+        return (
+            f"TOO LATE TO RECALL ({sec_remaining}s left; recall+walk takes 34s). "
+            f"Either position for {side}-side objective immediately or commit to an opposite-side push/TP play."
+        )
+
+    def _select_with_cooldown(
+        self,
+        candidates: list[TriggerEvent],
+        cooldown_seconds: int,
+        now: float,
+    ) -> list[TriggerEvent]:
         if not candidates:
             return []
-
-        # Prioritize urgent events first
         candidates.sort(key=lambda c: (not c.urgent, c.category != "macro"))
         chosen = candidates[0]
-
-        # Enforce cooldown for non-urgent callouts; urgent calls only need 6s gap
         min_gap = 6.0 if chosen.urgent else float(cooldown_seconds)
         if (now - self._last_callout_wall_time) < min_gap:
             return []
-
         self._last_callout_wall_time = now
         return [chosen]

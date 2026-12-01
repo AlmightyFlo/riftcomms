@@ -51,9 +51,12 @@ class CoachService:
         )
         self.tts = TTSEngine()
 
-        self.latest_snapshot = GameStateSnapshot(connected=False, source=settings.data_source)
+        self.latest_snapshot = GameStateSnapshot(
+            connected=False,
+            source=settings.data_source,
+            ai_status="live_ai" if self.shotcaller.is_live_ai_enabled else "offline_no_key",
+        )
         self.latest_raw: dict[str, Any] | None = None
-        self.latest_minimap_jpeg: bytes | None = None
         self.callouts: deque[CalloutMessage] = deque(maxlen=50)
 
         self._sockets: set[WebSocket] = set()
@@ -112,6 +115,9 @@ class CoachService:
         if "simulator_speed" in data:
             self.simulator.set_speed(self.settings.simulator_speed)
 
+        if "minimap_capture_enabled" in data and not self.settings.minimap_capture_enabled:
+            self.capturer.clear_history()
+
         if source_changed:
             self.macro.reset()
             self._last_game_time = -1.0
@@ -135,7 +141,6 @@ class CoachService:
     async def register_socket(self, ws: WebSocket) -> None:
         await ws.accept()
         self._sockets.add(ws)
-        # Hydrate newly connected client immediately
         await ws.send_json(
             {
                 "type": "init",
@@ -179,37 +184,42 @@ class CoachService:
         )
 
         if raw is None:
-            if self.latest_snapshot.connected or self.latest_snapshot.source != source:
-                self.latest_snapshot = GameStateSnapshot(connected=False, source=source)
-                self.latest_raw = None
-                self.macro.reset()
-                self._last_game_time = -1.0
+            self.latest_snapshot = GameStateSnapshot(
+                connected=False,
+                source=source,
+                ai_status=self.shotcaller.ai_status,  # type: ignore[arg-type]
+                last_ai_error=self.shotcaller.last_error,
+            )
+            self.latest_raw = None
+            self.macro.reset()
+            self._last_game_time = -1.0
             await self.broadcast({"type": "state", "payload": self.latest_snapshot.model_dump()})
             return
 
-        # Detect new match / replay restart
         game_time = float((raw.get("gameData") or {}).get("gameTime") or 0.0)
         if self._last_game_time > 30 and game_time + 10 < self._last_game_time:
             self.macro.reset()
         self._last_game_time = game_time
 
-        minimap_jpeg: bytes | None = None
         minimap_b64: str | None = None
         if self.settings.minimap_capture_enabled:
-            minimap_jpeg = await asyncio.to_thread(
-                self.capturer.capture_jpeg_bytes,
+            preview_jpeg = await asyncio.to_thread(
+                self.capturer.capture_frame,
                 self.settings.minimap_monitor_index,
                 self.settings.minimap_region_left,
                 self.settings.minimap_region_top,
                 self.settings.minimap_region_right,
                 self.settings.minimap_region_bottom,
             )
-            self.latest_minimap_jpeg = minimap_jpeg
-            minimap_b64 = self.capturer.to_data_uri_b64(minimap_jpeg)
-        else:
-            self.latest_minimap_jpeg = None
+            minimap_b64 = self.capturer.to_data_uri_b64(preview_jpeg)
 
-        snapshot = self.macro.parse_snapshot(raw, source=source, minimap_b64=minimap_b64)
+        snapshot = self.macro.parse_snapshot(
+            raw,
+            source=source,
+            minimap_b64=minimap_b64,
+            ai_status=self.shotcaller.ai_status,
+            last_ai_error=self.shotcaller.last_error,
+        )
         self.latest_snapshot = snapshot
         self.latest_raw = raw
 
@@ -221,22 +231,33 @@ class CoachService:
             cooldown_seconds=self.settings.callout_cooldown_seconds,
         )
         for trigger in triggers:
-            await self._dispatch_callout(snapshot, trigger=trigger, minimap_jpeg=minimap_jpeg)
+            vision_composite = (
+                await asyncio.to_thread(self.capturer.build_vision_composite, snapshot.active_team)
+                if self.settings.minimap_capture_enabled
+                else None
+            )
+            await self._dispatch_callout(snapshot, trigger=trigger, minimap_jpeg=vision_composite)
 
     async def ask_coach(self, question: str) -> CalloutMessage:
         snapshot = self.latest_snapshot
         if not snapshot.connected:
-            # Even before a match connects, answer general League macro questions
             snapshot = GameStateSnapshot(
                 connected=False,
                 source=self.settings.data_source,
                 active_champion="Unknown",
                 active_position="ANY",
+                ai_status=self.shotcaller.ai_status,  # type: ignore[arg-type]
+                last_ai_error=self.shotcaller.last_error,
             )
+        vision_composite = (
+            await asyncio.to_thread(self.capturer.build_vision_composite, snapshot.active_team)
+            if self.settings.minimap_capture_enabled
+            else None
+        )
         return await self._dispatch_callout(
             snapshot,
             question=question,
-            minimap_jpeg=self.latest_minimap_jpeg,
+            minimap_jpeg=vision_composite,
         )
 
     async def trigger_manual_check(self) -> CalloutMessage | None:
@@ -245,14 +266,19 @@ class CoachService:
         trigger = TriggerEvent(
             event_key=f"manual_{int(time.time())}",
             category="macro",
-            summary="Player requested an immediate live macro & rotation read.",
+            summary="Player requested an immediate Challenger macro & rotation read based on current map state.",
             game_time=self.latest_snapshot.game_time,
             urgent=False,
+        )
+        vision_composite = (
+            await asyncio.to_thread(self.capturer.build_vision_composite, self.latest_snapshot.active_team)
+            if self.settings.minimap_capture_enabled
+            else None
         )
         return await self._dispatch_callout(
             self.latest_snapshot,
             trigger=trigger,
-            minimap_jpeg=self.latest_minimap_jpeg,
+            minimap_jpeg=vision_composite,
         )
 
     async def _dispatch_callout(
@@ -262,13 +288,19 @@ class CoachService:
         question: str | None = None,
         minimap_jpeg: bytes | None = None,
     ) -> CalloutMessage:
-        text, provider, latency_ms = await self.shotcaller.generate_callout(
+        recent_texts = [f"[{int(c.game_time//60):02d}:{int(c.game_time%60):02d}] {c.text}" for c in list(self.callouts)[:4]]
+        text, reason, prio_str, provider, latency_ms = await self.shotcaller.generate_callout(
             snapshot=snapshot,
             player_style=self.settings.player_style,
             trigger=trigger,
             question=question,
             minimap_jpeg=minimap_jpeg,
+            recent_callouts=recent_texts,
         )
+
+        # Keep UI immediately informed if Gemini hit an API error
+        self.latest_snapshot.ai_status = self.shotcaller.ai_status  # type: ignore[assignment]
+        self.latest_snapshot.last_ai_error = self.shotcaller.last_error
 
         if text.strip().upper() == "SILENT" and not question:
             return CalloutMessage(
@@ -278,6 +310,7 @@ class CoachService:
                 priority="macro",
                 category_label="SILENT",
                 text="SILENT",
+                reason=reason,
                 trigger_summary=trigger.summary if trigger else "",
                 provider=provider,
                 latency_ms=latency_ms,
@@ -292,7 +325,11 @@ class CoachService:
                 voice=self.settings.tts_voice,
             )
 
-        priority: CalloutPriority = "qa" if question else (trigger.category if trigger else "macro")
+        priority: CalloutPriority = (
+            "qa"
+            if question
+            else (prio_str if prio_str in ("urgent", "macro", "tempo") else (trigger.category if trigger else "macro"))
+        )
         callout = CalloutMessage(
             id=str(uuid.uuid4()),
             timestamp=time.time(),
@@ -300,6 +337,7 @@ class CoachService:
             priority=priority,
             category_label=CATEGORY_LABELS[priority],
             text=text,
+            reason=reason,
             trigger_summary=f"Q: {question}" if question else (trigger.summary if trigger else "Macro update"),
             provider=provider,
             latency_ms=latency_ms,
@@ -309,4 +347,5 @@ class CoachService:
         )
         self.callouts.appendleft(callout)
         await self.broadcast({"type": "callout", "payload": callout.model_dump()})
+        await self.broadcast({"type": "state", "payload": self.latest_snapshot.model_dump()})
         return callout

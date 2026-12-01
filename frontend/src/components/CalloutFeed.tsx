@@ -97,9 +97,14 @@ export function CalloutFeed({ callouts, onReplay }: CalloutFeedProps) {
             <p className="text-xl leading-snug font-semibold tracking-tight text-zinc-50 sm:text-2xl">
               {latest.text}
             </p>
-            <p className="mt-2 text-xs text-zinc-400">
-              Trigger: {latest.trigger_summary}
-            </p>
+            {latest.reason && (
+              <p className="mt-2 rounded-md border border-zinc-800/80 bg-[#090b0f]/70 px-3 py-2 text-xs leading-relaxed text-zinc-300">
+                <span className="mr-1.5 font-mono-tabular text-[10px] font-semibold tracking-wider text-cyan-400 uppercase">
+                  WHY
+                </span>
+                {latest.reason}
+              </p>
+            )}
           </div>
         ) : (
           <div className="flex flex-col items-start gap-2 py-3">
@@ -157,9 +162,11 @@ export function CalloutFeed({ callouts, onReplay }: CalloutFeedProps) {
                     )}
                   </div>
                   <p className="text-sm font-medium text-zinc-100">{item.text}</p>
-                  <p className="mt-0.5 truncate text-[11px] text-zinc-500">
-                    {item.trigger_summary}
-                  </p>
+                  {item.reason && (
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
+                      {item.reason}
+                    </p>
+                  )}
                 </div>
 
                 <button

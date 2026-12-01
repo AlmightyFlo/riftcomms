@@ -20,6 +20,10 @@ def test_health_and_config_endpoints():
         assert models.status_code == 200
         assert any(m["id"] == "gemini-3.8-flash" for m in models.json())
 
+        probe = client.post("/api/test-ai")
+        assert probe.status_code == 200
+        assert probe.json()["ok"] is False
+
 
 def test_simulator_switch_and_ask_coach():
     with TestClient(app) as client:

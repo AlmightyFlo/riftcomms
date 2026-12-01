@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 CalloutPriority = Literal["urgent", "macro", "tempo", "qa"]
 DataSourceMode = Literal["live", "simulator"]
 PlayerStyle = Literal["aggressive", "balanced", "scaling"]
+LaneName = Literal["TOP", "MID", "BOT"]
 
 
 class PlayerSnapshot(BaseModel):
@@ -23,8 +24,37 @@ class PlayerSnapshot(BaseModel):
     is_dead: bool = False
     respawn_timer: float = 0.0
     items: list[str] = Field(default_factory=list)
+    completed_items: list[str] = Field(default_factory=list)
     item_gold_value: int = 0
     summoner_spells: list[str] = Field(default_factory=list)
+
+
+class LaneMatchup(BaseModel):
+    position: str
+    ally_champion: str = ""
+    enemy_champion: str = ""
+    ally_gold_value: int = 0
+    enemy_gold_value: int = 0
+    gold_diff: int = 0
+    level_diff: int = 0
+    cs_diff: int = 0
+    advantage: Literal["ally", "even", "enemy"] = "even"
+
+
+class LaneStructureState(BaseModel):
+    ally_outer_alive: bool = True
+    ally_inner_alive: bool = True
+    ally_inhib_turret_alive: bool = True
+    enemy_outer_alive: bool = True
+    enemy_inner_alive: bool = True
+    enemy_inhib_turret_alive: bool = True
+
+
+class WaveClockState(BaseModel):
+    next_wave_in_sec: int = 0
+    is_next_wave_cannon: bool = False
+    wave_number: int = 0
+    phase: Literal["early_laning", "mid_game", "late_game"] = "early_laning"
 
 
 class ObjectiveTimer(BaseModel):
@@ -47,20 +77,35 @@ class GameStateSnapshot(BaseModel):
     active_champion: str = ""
     active_team: Literal["ORDER", "CHAOS"] = "ORDER"
     active_position: str = ""
+    active_archetype: str = ""
     active_level: int = 1
+    active_is_dead: bool = False
+    active_respawn_timer: float = 0.0
+    active_has_tp: bool = False
     current_gold: int = 0
     current_hp_pct: int = 100
+    current_resource_pct: int = 100
     ally_kills: int = 0
     enemy_kills: int = 0
+    ally_team_item_gold: int = 0
+    enemy_team_item_gold: int = 0
     ally_towers_taken: int = 0
     enemy_towers_taken: int = 0
     ally_dragons: int = 0
     enemy_dragons: int = 0
     ally_grubs: int = 0
     enemy_grubs: int = 0
+    strong_side: str = "EVEN"
+    weak_side: str = "EVEN"
+    lanes: dict[str, LaneStructureState] = Field(default_factory=dict)
+    matchups: list[LaneMatchup] = Field(default_factory=list)
+    wave_clock: WaveClockState = Field(default_factory=WaveClockState)
+    recent_events: list[str] = Field(default_factory=list)
     players: list[PlayerSnapshot] = Field(default_factory=list)
     objectives: list[ObjectiveTimer] = Field(default_factory=list)
     minimap_preview_b64: str | None = None
+    ai_status: Literal["live_ai", "offline_no_key", "api_error"] = "offline_no_key"
+    last_ai_error: str | None = None
 
 
 class TriggerEvent(BaseModel):
@@ -79,6 +124,7 @@ class CalloutMessage(BaseModel):
     priority: CalloutPriority
     category_label: str
     text: str
+    reason: str = ""
     trigger_summary: str
     provider: str
     latency_ms: int = 0

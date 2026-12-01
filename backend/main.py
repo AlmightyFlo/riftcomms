@@ -71,6 +71,11 @@ async def list_models() -> list[dict[str, str]]:
     return await coach_service.shotcaller.list_models()
 
 
+@app.post("/api/test-ai")
+async def test_ai_connection() -> dict[str, object]:
+    return await coach_service.shotcaller.test_connection()
+
+
 @app.patch("/api/config", response_model=PublicConfig)
 async def patch_config(patch: RuntimeConfigPatch):
     return await coach_service.update_config(patch)

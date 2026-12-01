@@ -37,6 +37,8 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
   const [right, setRight] = useState(0.995);
   const [bottom, setBottom] = useState(0.995);
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -87,9 +89,41 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
       }
       await onSave(patch);
       setApiKey("");
+      setTestResult(null);
       onClose();
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestAI = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      // Persist any typed key/model before probing
+      const patch: RuntimeConfigPatch = { gemini_model: model };
+      if (apiKey.trim()) {
+        patch.gemini_api_key = apiKey.trim();
+      }
+      await onSave(patch);
+      setApiKey("");
+      const res = await fetch("/api/test-ai", { method: "POST" });
+      const data = await res.json();
+      if (data.ok) {
+        setTestResult({
+          ok: true,
+          msg: `Connected to ${data.model} in ${data.latency_ms}ms`,
+        });
+      } else {
+        setTestResult({
+          ok: false,
+          msg: data.error || "Connection test failed",
+        });
+      }
+    } catch (err) {
+      setTestResult({ ok: false, msg: String(err) });
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -166,6 +200,27 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
             <p className="text-[11px] text-zinc-500">
               Pick from live models or type any Gemini model ID (auto-refreshes when an API key is active).
             </p>
+            <div className="pt-1">
+              <button
+                type="button"
+                disabled={testing}
+                onClick={() => void handleTestAI()}
+                className="rounded-md border border-cyan-400/40 bg-cyan-400/10 px-3 py-1.5 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-400/20 disabled:opacity-50"
+              >
+                {testing ? "Testing Gemini Connection..." : "Test Gemini Key & Model"}
+              </button>
+              {testResult && (
+                <p
+                  className={`mt-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                    testResult.ok
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                      : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                  }`}
+                >
+                  {testResult.msg}
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Playstyle */}
