@@ -1,0 +1,293 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { Check, Key, X } from "@phosphor-icons/react";
+import type { PlayerStyle, PublicConfig, RuntimeConfigPatch } from "../types";
+
+interface SettingsDrawerProps {
+  open: boolean;
+  config: PublicConfig | null;
+  onClose: () => void;
+  onSave: (patch: RuntimeConfigPatch) => Promise<PublicConfig | null>;
+}
+
+const GEMINI_MODELS = [
+  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (Recommended — fastest multimodal)" },
+  { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite (Ultra-low cost)" },
+  { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Deeper macro reasoning)" },
+];
+
+const TTS_VOICES = [
+  { id: "en-US-GuyNeural", label: "Guy (US Male — Shotcaller)" },
+  { id: "en-US-AriaNeural", label: "Aria (US Female — Crisp)" },
+  { id: "en-GB-RyanNeural", label: "Ryan (UK Male — Analyst)" },
+  { id: "en-US-ChristopherNeural", label: "Christopher (US Male — Calm)" },
+];
+
+export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawerProps) {
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState("gemini-2.5-flash");
+  const [cooldown, setCooldown] = useState(18);
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [ttsVoice, setTtsVoice] = useState("en-US-GuyNeural");
+  const [style, setStyle] = useState<PlayerStyle>("balanced");
+  const [simSpeed, setSimSpeed] = useState(6);
+  const [left, setLeft] = useState(0.845);
+  const [top, setTop] = useState(0.735);
+  const [right, setRight] = useState(0.995);
+  const [bottom, setBottom] = useState(0.995);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!config) return;
+    setModel(config.gemini_model);
+    setCooldown(config.callout_cooldown_seconds);
+    setVoiceEnabled(config.voice_enabled);
+    setTtsVoice(config.tts_voice);
+    setStyle(config.player_style);
+    setSimSpeed(config.simulator_speed);
+    setLeft(config.minimap_region_left);
+    setTop(config.minimap_region_top);
+    setRight(config.minimap_region_right);
+    setBottom(config.minimap_region_bottom);
+  }, [config, open]);
+
+  if (!open) return null;
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const patch: RuntimeConfigPatch = {
+        gemini_model: model,
+        callout_cooldown_seconds: cooldown,
+        voice_enabled: voiceEnabled,
+        tts_voice: ttsVoice,
+        player_style: style,
+        simulator_speed: simSpeed,
+        minimap_region_left: left,
+        minimap_region_top: top,
+        minimap_region_right: right,
+        minimap_region_bottom: bottom,
+      };
+      if (apiKey.trim()) {
+        patch.gemini_api_key = apiKey.trim();
+      }
+      await onSave(patch);
+      setApiKey("");
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-xs">
+      <div className="flex h-full w-full max-w-md flex-col border-l border-zinc-800 bg-[#0d1118]">
+        <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">Shotcaller Settings</h2>
+            <p className="text-xs text-zinc-500">AI provider, voice comms, and minimap calibration</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-zinc-100"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
+          {/* Gemini API Key */}
+          <div className="space-y-1.5">
+            <label className="flex items-center justify-between font-medium text-zinc-200">
+              <span className="flex items-center gap-1.5">
+                <Key size={14} className="text-cyan-400" />
+                Google Gemini API Key
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono-tabular text-[10px] ${
+                  config?.has_gemini_key
+                    ? "bg-emerald-500/15 text-emerald-300"
+                    : "bg-amber-500/15 text-amber-300"
+                }`}
+              >
+                {config?.has_gemini_key ? "CONFIGURED" : "OFFLINE FALLBACK"}
+              </span>
+            </label>
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder={
+                config?.has_gemini_key
+                  ? "Key set (paste new key to replace)"
+                  : "Paste AIza... key from Google AI Studio"
+              }
+              className="w-full rounded-lg border border-zinc-800 bg-[#090b0f] px-3 py-2 text-zinc-100 placeholder-zinc-500 outline-none focus:border-cyan-400/50"
+            />
+            <p className="text-[11px] text-zinc-500">
+              Kept in local backend memory (or set <code className="text-zinc-300">GEMINI_API_KEY</code> in{" "}
+              <code className="text-zinc-300">.env</code>). Without a key, RiftComms uses its built-in
+              deterministic macro engine.
+            </p>
+          </div>
+
+          {/* Model Selector */}
+          <div className="space-y-1.5">
+            <label className="block font-medium text-zinc-200">Gemini Model</label>
+            <select
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              className="w-full rounded-lg border border-zinc-800 bg-[#090b0f] px-3 py-2 text-zinc-100 outline-none focus:border-cyan-400/50"
+            >
+              {GEMINI_MODELS.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Playstyle */}
+          <div className="space-y-1.5">
+            <label className="block font-medium text-zinc-200">Macro Playstyle Bias</label>
+            <div className="grid grid-cols-3 gap-2">
+              {(["aggressive", "balanced", "scaling"] as PlayerStyle[]).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setStyle(s)}
+                  className={`rounded-lg border py-2 font-medium capitalize transition ${
+                    style === s
+                      ? "border-cyan-400/50 bg-cyan-400/15 text-cyan-200"
+                      : "border-zinc-800 bg-[#090b0f] text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Cooldown & Sim Speed */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="block font-medium text-zinc-200">
+                Callout Cooldown: <span className="font-mono-tabular text-cyan-300">{cooldown}s</span>
+              </label>
+              <input
+                type="range"
+                min={5}
+                max={60}
+                value={cooldown}
+                onChange={(e) => setCooldown(Number(e.target.value))}
+                className="w-full accent-cyan-400"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="block font-medium text-zinc-200">
+                Simulator Speed: <span className="font-mono-tabular text-cyan-300">{simSpeed}x</span>
+              </label>
+              <input
+                type="range"
+                min={1}
+                max={20}
+                value={simSpeed}
+                onChange={(e) => setSimSpeed(Number(e.target.value))}
+                className="w-full accent-cyan-400"
+              />
+            </div>
+          </div>
+
+          {/* Voice Settings */}
+          <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-[#090b0f] p-3">
+            <label className="flex items-center justify-between font-medium text-zinc-200">
+              <span>Spoken Voice Callouts</span>
+              <input
+                type="checkbox"
+                checked={voiceEnabled}
+                onChange={(e) => setVoiceEnabled(e.target.checked)}
+                className="h-4 w-4 accent-cyan-400"
+              />
+            </label>
+            <select
+              value={ttsVoice}
+              onChange={(e) => setTtsVoice(e.target.value)}
+              className="w-full rounded-md border border-zinc-800 bg-[#10141c] px-2.5 py-1.5 text-zinc-200 outline-none"
+            >
+              {TTS_VOICES.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Minimap Region Calibration */}
+          <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-[#090b0f] p-3">
+            <div className="font-medium text-zinc-200">Minimap Crop Box (Normalized 0–1)</div>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1 text-zinc-400">
+                <span>Left</span>
+                <input
+                  type="number"
+                  step="0.005"
+                  min="0"
+                  max="0.95"
+                  value={left}
+                  onChange={(e) => setLeft(Number(e.target.value))}
+                  className="w-full rounded border border-zinc-800 bg-[#10141c] px-2 py-1 font-mono-tabular text-zinc-100"
+                />
+              </label>
+              <label className="space-y-1 text-zinc-400">
+                <span>Top</span>
+                <input
+                  type="number"
+                  step="0.005"
+                  min="0"
+                  max="0.95"
+                  value={top}
+                  onChange={(e) => setTop(Number(e.target.value))}
+                  className="w-full rounded border border-zinc-800 bg-[#10141c] px-2 py-1 font-mono-tabular text-zinc-100"
+                />
+              </label>
+              <label className="space-y-1 text-zinc-400">
+                <span>Right</span>
+                <input
+                  type="number"
+                  step="0.005"
+                  min="0.05"
+                  max="1"
+                  value={right}
+                  onChange={(e) => setRight(Number(e.target.value))}
+                  className="w-full rounded border border-zinc-800 bg-[#10141c] px-2 py-1 font-mono-tabular text-zinc-100"
+                />
+              </label>
+              <label className="space-y-1 text-zinc-400">
+                <span>Bottom</span>
+                <input
+                  type="number"
+                  step="0.005"
+                  min="0.05"
+                  max="1"
+                  value={bottom}
+                  onChange={(e) => setBottom(Number(e.target.value))}
+                  className="w-full rounded border border-zinc-800 bg-[#10141c] px-2 py-1 font-mono-tabular text-zinc-100"
+                />
+              </label>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-400 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-cyan-300 disabled:opacity-50"
+          >
+            <Check size={15} weight="bold" />
+            {saving ? "Saving..." : "Apply Settings"}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}

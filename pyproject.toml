@@ -1,0 +1,12 @@
+[project]
+name = "riftcomms"
+version = "0.1.0"
+description = "Real-time AI League of Legends macro shotcaller powered by Riot Live Client Data API and Gemini 2.5 Flash."
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
