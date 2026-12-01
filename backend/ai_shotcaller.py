@@ -540,38 +540,48 @@ class GeminiShotcaller:
             }
         t0 = time.perf_counter()
         try:
-            reply = await asyncio.to_thread(self._probe_sync)
+            reply, used_model = await asyncio.to_thread(self._probe_sync)
             ms = int((time.perf_counter() - t0) * 1000)
             self.last_error = None
-            return {"ok": True, "model": self.model, "latency_ms": ms, "reply": reply}
+            return {"ok": True, "model": used_model, "latency_ms": ms, "reply": reply}
         except Exception as exc:
             self.last_error = str(exc)
             return {"ok": False, "model": self.model, "error": str(exc)}
 
-    def _thinking_config(self, level: str) -> Any | None:
+    FAILOVER_MODELS = [
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-2.5-flash",
+    ]
+
+    def _thinking_config(self, level: str, model_id: str | None = None) -> Any | None:
         from google.genai import types
 
-        m = self.model.lower()
+        m = (model_id or self.model).lower()
         if "2.5" in m:
-            # 2.5 Pro does not support thinking_budget=0; only 2.5 Flash/Lite does
             return None if "pro" in m else types.ThinkingConfig(thinking_budget=0)
         if "2.0" in m or "1.5" in m:
             return None
-        # Never send "minimal" — many Gemini 3/Pro models only support low/medium/high
         safe_level = "low" if level == "minimal" else level
         return types.ThinkingConfig(thinking_level=safe_level)
 
-    def _generate_safe(self, contents: Any, config_kwargs: dict[str, Any], thinking_level: str | None = None) -> Any:
+    def _call_one_model(
+        self,
+        model_id: str,
+        contents: Any,
+        config_kwargs: dict[str, Any],
+        thinking_level: str | None,
+    ) -> Any:
         from google.genai import types
 
         kwargs = dict(config_kwargs)
         if thinking_level is not None:
-            tcfg = self._thinking_config(thinking_level)
+            tcfg = self._thinking_config(thinking_level, model_id=model_id)
             if tcfg is not None:
                 kwargs["thinking_config"] = tcfg
         try:
             return self._client.models.generate_content(
-                model=self.model,
+                model=model_id,
                 contents=contents,
                 config=types.GenerateContentConfig(**kwargs),
             )
@@ -580,19 +590,60 @@ class GeminiShotcaller:
             if "thinking_config" in kwargs and ("thinking" in msg or "level" in msg or "budget" in msg):
                 kwargs.pop("thinking_config", None)
                 return self._client.models.generate_content(
-                    model=self.model,
+                    model=model_id,
                     contents=contents,
                     config=types.GenerateContentConfig(**kwargs),
                 )
             raise
 
-    def _probe_sync(self) -> str:
-        res = self._generate_safe(
+    @staticmethod
+    def _is_transient_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return any(
+            tok in msg
+            for tok in ("503", "unavailable", "high demand", "overloaded", "429", "resource_exhausted", "getaddrinfo", "timed out", "connection")
+        )
+
+    def _generate_safe(
+        self,
+        contents: Any,
+        config_kwargs: dict[str, Any],
+        thinking_level: str | None = None,
+        allow_failover: bool = True,
+    ) -> tuple[Any, str]:
+        """Calls the configured model with 1 quick retry + automatic failover on 503/429 spikes."""
+        try:
+            return self._call_one_model(self.model, contents, config_kwargs, thinking_level), self.model
+        except Exception as first_exc:
+            if not self._is_transient_error(first_exc):
+                raise
+            # Quick retry once for transient DNS / 503 blips
+            time.sleep(0.5)
+            try:
+                return self._call_one_model(self.model, contents, config_kwargs, thinking_level), self.model
+            except Exception as second_exc:
+                if not allow_failover or not self._is_transient_error(second_exc):
+                    raise
+                # Automatic failover to fast secondary Gemini Flash models during high demand
+                for fallback_model in self.FAILOVER_MODELS:
+                    if fallback_model == self.model:
+                        continue
+                    try:
+                        res = self._call_one_model(fallback_model, contents, config_kwargs, thinking_level)
+                        logger.info("Primary model %s overloaded; failed over to %s", self.model, fallback_model)
+                        return res, f"{fallback_model} (failover)"
+                    except Exception:
+                        continue
+                raise second_exc
+
+    def _probe_sync(self) -> tuple[str, str]:
+        res, used_model = self._generate_safe(
             contents="Reply with OK.",
             config_kwargs={"max_output_tokens": 64},
             thinking_level="low",
+            allow_failover=True,
         )
-        return str(res.text or "OK").strip()
+        return str(res.text or "OK").strip(), used_model
 
     async def generate_callout(
         self,
@@ -632,14 +683,14 @@ class GeminiShotcaller:
             )
 
         try:
-            decision = await asyncio.to_thread(self._call_gemini_structured_sync, prompt, minimap_jpeg)
+            decision, used_model = await asyncio.to_thread(self._call_gemini_structured_sync, prompt, minimap_jpeg)
             self.last_error = None
             ms = int((time.perf_counter() - t0) * 1000)
             if not decision.speak and not question:
-                return "SILENT", decision.reason, decision.priority, f"gemini:{self.model}", ms
+                return "SILENT", decision.reason, decision.priority, f"gemini:{used_model}", ms
             cleaned = " ".join(decision.callout.replace("*", "").replace("#", "").strip().split())
             reason = " ".join(decision.reason.strip().split())
-            return cleaned or "SILENT", reason, ("qa" if question else decision.priority), f"gemini:{self.model}", ms
+            return cleaned or "SILENT", reason, ("qa" if question else decision.priority), f"gemini:{used_model}", ms
         except Exception as exc:
             self.last_error = str(exc)
             logger.warning("Gemini call failed (%s); falling back to offline macro engine", exc)
@@ -648,14 +699,14 @@ class GeminiShotcaller:
             prio = "qa" if question else (trigger.category if trigger else "macro")
             return text, f"{reason} (Gemini fallback: {str(exc)[:110]})", prio, "offline-fallback", ms
 
-    def _call_gemini_structured_sync(self, prompt: str, minimap_jpeg: bytes | None) -> StructuredCalloutResult:
+    def _call_gemini_structured_sync(self, prompt: str, minimap_jpeg: bytes | None) -> tuple[StructuredCalloutResult, str]:
         from google.genai import types
 
         contents: list[Any] = [prompt]
         if minimap_jpeg:
             contents.append(types.Part.from_bytes(data=minimap_jpeg, mime_type="image/jpeg"))
 
-        response = self._generate_safe(
+        response, used_model = self._generate_safe(
             contents=contents,
             config_kwargs={
                 "system_instruction": SYSTEM_INSTRUCTION,
@@ -667,10 +718,10 @@ class GeminiShotcaller:
             thinking_level="low",
         )
         raw_text = str(response.text or "").strip()
-        return StructuredCalloutResult.model_validate_json(raw_text)
+        return StructuredCalloutResult.model_validate_json(raw_text), used_model
 
     def _structured_sync(self, system: str, prompt: str, schema: type[BaseModel], max_tokens: int = 600) -> Any:
-        response = self._generate_safe(
+        response, _used_model = self._generate_safe(
             contents=[prompt],
             config_kwargs={
                 "system_instruction": system,
