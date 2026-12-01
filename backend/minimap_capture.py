@@ -3,7 +3,9 @@ from __future__ import annotations
 import base64
 import ctypes
 import io
+import json
 import logging
+from pathlib import Path
 import sys
 import time
 from collections import deque
@@ -174,6 +176,98 @@ def _is_mostly_black(img: Image.Image) -> bool:
     pixels = list(small.getdata())
     avg = sum(pixels) / max(1, len(pixels))
     return avg < 4.0
+
+
+def read_league_minimap_settings(league_install_path: str) -> tuple[float, bool, bool]:
+    """Reads MinimapScale (0.0..3.0) and FlipMiniMap from League's PersistedSettings.json.
+
+    Returns `(scale, flipped_left, found_file)`.
+    """
+    candidates = [
+        Path(league_install_path) / "Config" / "PersistedSettings.json",
+        Path(r"C:\Riot Games\League of Legends\Config\PersistedSettings.json"),
+    ]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+            scale = 1.0
+            flipped = False
+            for f in data.get("files") or []:
+                for sec in f.get("sections") or []:
+                    if sec.get("name") == "HUD":
+                        for setting in sec.get("settings") or []:
+                            name = setting.get("name")
+                            val = setting.get("value")
+                            if name == "MinimapScale" and val is not None:
+                                scale = float(val)
+                            elif name == "FlipMiniMap" and val is not None:
+                                flipped = str(val).strip().lower() in ("1", "true")
+            return max(0.0, min(3.0, scale)), flipped, True
+        except Exception as exc:
+            logger.debug("Could not parse PersistedSettings.json (%s): %s", path, exc)
+    return 1.0, False, False
+
+
+def compute_square_minimap_region(
+    scale: float = 1.0,
+    flipped_left: bool = False,
+    aspect_w_over_h: float = 16.0 / 9.0,
+) -> dict[str, float]:
+    """Computes a true 1:1 square normalized bounding box for League's HUD minimap.
+
+    In League of Legends, the minimap is a pixel square pinned to the bottom-right
+    (or bottom-left if flipped). At scale 0.0 it is ~18.5% of screen height; at
+    scale 1.0 (100%) ~29.5%; at scale 2.0 (200%) ~40.5%.
+    """
+    h_frac = max(0.16, min(0.48, 0.185 + 0.110 * max(0.0, min(2.6, scale))))
+    w_frac = h_frac / max(1.0, aspect_w_over_h)
+    margin_y = 0.006
+    margin_x = 0.004
+
+    bottom = round(1.0 - margin_y, 4)
+    top = round(max(0.0, bottom - h_frac), 4)
+    if flipped_left:
+        left = round(margin_x, 4)
+        right = round(min(1.0, left + w_frac), 4)
+    else:
+        right = round(1.0 - margin_x, 4)
+        left = round(max(0.0, right - w_frac), 4)
+
+    return {
+        "minimap_region_left": left,
+        "minimap_region_top": top,
+        "minimap_region_right": right,
+        "minimap_region_bottom": bottom,
+    }
+
+
+def auto_fit_minimap_region(league_install_path: str, monitor_index: int = 1) -> dict[str, Any]:
+    """Auto-calculates the exact minimap box from League's config + live window/monitor aspect ratio."""
+    scale, flipped, found = read_league_minimap_settings(league_install_path)
+
+    aspect = 16.0 / 9.0
+    hwnd, rect, is_min, _ = _find_league_window()
+    if hwnd and not is_min:
+        w = rect[2] - rect[0]
+        h = rect[3] - rect[1]
+        if w >= 640 and h >= 360:
+            aspect = w / h
+    else:
+        mons = list_monitors()
+        mon = next((m for m in mons if m["index"] == monitor_index), mons[0] if mons else None)
+        if mon and mon["height"] > 0:
+            aspect = mon["width"] / mon["height"]
+
+    region = compute_square_minimap_region(scale=scale, flipped_left=flipped, aspect_w_over_h=aspect)
+    return {
+        "found_config": found,
+        "minimap_scale": scale,
+        "flipped_left": flipped,
+        "aspect": round(aspect, 3),
+        **region,
+    }
 
 
 class MinimapCapturer:

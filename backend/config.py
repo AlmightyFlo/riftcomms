@@ -29,10 +29,10 @@ class Settings(BaseSettings):
     minimap_capture_enabled: bool = Field(default=False)
     minimap_capture_mode: Literal["auto_league", "monitor"] = Field(default="auto_league")
     minimap_monitor_index: int = Field(default=1, ge=1)
-    minimap_region_left: float = Field(default=0.845, ge=0.0, le=1.0)
-    minimap_region_top: float = Field(default=0.735, ge=0.0, le=1.0)
-    minimap_region_right: float = Field(default=0.995, ge=0.0, le=1.0)
-    minimap_region_bottom: float = Field(default=0.995, ge=0.0, le=1.0)
+    minimap_region_left: float = Field(default=0.830, ge=0.0, le=1.0)
+    minimap_region_top: float = Field(default=0.698, ge=0.0, le=1.0)
+    minimap_region_right: float = Field(default=0.996, ge=0.0, le=1.0)
+    minimap_region_bottom: float = Field(default=0.994, ge=0.0, le=1.0)
 
     simulator_speed: float = Field(default=6.0, ge=1.0, le=30.0)
 

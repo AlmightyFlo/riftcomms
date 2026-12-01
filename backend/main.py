@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.coach_service import CoachService
 from backend.config import settings
-from backend.minimap_capture import list_monitors
+from backend.minimap_capture import auto_fit_minimap_region, list_monitors
 from backend.models import AskCoachRequest, CalloutMessage, MarkSpellRequest, PublicConfig, RuntimeConfigPatch
 
 logging.basicConfig(
@@ -75,6 +75,23 @@ async def list_models() -> list[dict[str, str]]:
 @app.get("/api/monitors")
 async def get_monitors() -> list[dict[str, object]]:
     return list_monitors()
+
+
+@app.post("/api/minimap/auto-fit")
+async def auto_fit_minimap() -> dict[str, object]:
+    result = auto_fit_minimap_region(
+        coach_service.settings.league_install_path,
+        coach_service.settings.minimap_monitor_index,
+    )
+    await coach_service.update_config(
+        RuntimeConfigPatch(
+            minimap_region_left=float(result["minimap_region_left"]),
+            minimap_region_top=float(result["minimap_region_top"]),
+            minimap_region_right=float(result["minimap_region_right"]),
+            minimap_region_bottom=float(result["minimap_region_bottom"]),
+        )
+    )
+    return result
 
 
 @app.post("/api/test-ai")

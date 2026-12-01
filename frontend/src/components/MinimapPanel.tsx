@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Eye, EyeSlash, Monitor, ShieldCheck } from "@phosphor-icons/react";
+import { ArrowsOutSimple, Eye, EyeSlash, MagicWand, Monitor, ShieldCheck } from "@phosphor-icons/react";
 import type { MinimapMarker, PublicConfig, RuntimeConfigPatch } from "../types";
 
 interface MonitorInfo {
@@ -17,10 +17,13 @@ interface MinimapPanelProps {
   onUpdateConfig: (patch: RuntimeConfigPatch) => void;
 }
 
+// League HUD minimap scale presets (true 1:1 square on 16:9; slider adapts to any aspect ratio)
 const SCALE_PRESETS = [
-  { label: "100% Scale", left: 0.845, top: 0.735, right: 0.995, bottom: 0.995 },
-  { label: "75% Scale", left: 0.875, top: 0.78, right: 0.995, bottom: 0.995 },
-  { label: "50% / 4K Small", left: 0.905, top: 0.83, right: 0.995, bottom: 0.995 },
+  { label: "75%", scale: 0.75 },
+  { label: "100%", scale: 1.0 },
+  { label: "125%", scale: 1.25 },
+  { label: "150%", scale: 1.5 },
+  { label: "200%", scale: 2.0 },
 ];
 
 export function MinimapPanel({
@@ -31,6 +34,7 @@ export function MinimapPanel({
   onUpdateConfig,
 }: MinimapPanelProps) {
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [autoFitNote, setAutoFitNote] = useState<string>("");
   const enabled = config?.minimap_capture_enabled ?? false;
   const mode = config?.minimap_capture_mode ?? "auto_league";
   const monIndex = config?.minimap_monitor_index ?? 1;
@@ -43,6 +47,55 @@ export function MinimapPanel({
       })
       .catch(() => {});
   }, []);
+
+  const activeMon = monitors.find((m) => m.index === monIndex) ?? monitors[0];
+  const aspect = activeMon && activeMon.height > 0 ? activeMon.width / activeMon.height : 16 / 9;
+
+  const curLeft = config?.minimap_region_left ?? 0.83;
+  const curTop = config?.minimap_region_top ?? 0.698;
+  const curRight = config?.minimap_region_right ?? 0.996;
+  const curBottom = config?.minimap_region_bottom ?? 0.994;
+  const isLeftCorner = curLeft < 0.2;
+  const currentHeightPct = Math.round(Math.max(0.14, Math.min(0.52, curBottom - curTop)) * 1000) / 10;
+
+  const applySquareHeight = (heightFrac: number, flippedLeft = isLeftCorner) => {
+    const h = Math.max(0.15, Math.min(0.5, heightFrac));
+    const w = h / Math.max(1, aspect);
+    const marginY = 0.006;
+    const marginX = 0.004;
+    const bottom = Number((1 - marginY).toFixed(4));
+    const top = Number(Math.max(0, bottom - h).toFixed(4));
+    const left = flippedLeft ? marginX : Number(Math.max(0, 1 - marginX - w).toFixed(4));
+    const right = flippedLeft ? Number(Math.min(1, marginX + w).toFixed(4)) : Number((1 - marginX).toFixed(4));
+    onUpdateConfig({
+      minimap_region_left: left,
+      minimap_region_top: top,
+      minimap_region_right: right,
+      minimap_region_bottom: bottom,
+    });
+  };
+
+  const applyLeagueScale = (scale: number) => {
+    const hFrac = Math.max(0.16, Math.min(0.48, 0.185 + 0.11 * scale));
+    applySquareHeight(hFrac);
+    setAutoFitNote("");
+  };
+
+  const handleAutoFit = async () => {
+    try {
+      const res = await fetch("/api/minimap/auto-fit", { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        setAutoFitNote(
+          data.found_config
+            ? `Synced from LoL config: ${Math.round(data.minimap_scale * 100)}% scale (${data.flipped_left ? "bottom-left" : "bottom-right"})`
+            : "Applied 100% square fit (PersistedSettings.json not found — fine-tune with slider below)"
+        );
+      }
+    } catch {
+      setAutoFitNote("Auto-fit failed");
+    }
+  };
 
   const currentSelectValue = mode === "auto_league" ? "auto_league" : `monitor:${monIndex}`;
 
@@ -82,15 +135,15 @@ export function MinimapPanel({
         </button>
       </div>
 
-      <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-[172px_1fr]">
+      <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-[204px_1fr]">
         {/* Preview Box */}
-        <div className="relative flex aspect-square w-full max-w-[172px] items-center justify-center overflow-hidden rounded-lg border border-zinc-800 bg-[#090b0f]">
+        <div className="relative flex aspect-square w-full max-w-[204px] items-center justify-center overflow-hidden rounded-lg border border-zinc-800 bg-[#090b0f]">
           {enabled && previewB64 ? (
             <>
               <img
                 src={`data:image/jpeg;base64,${previewB64}`}
                 alt="Live minimap capture"
-                className="h-full w-full object-fill"
+                className="h-full w-full object-contain"
               />
               {/* Enemy icons the jungle tracker detected (check alignment here) */}
               {markers.map((m, i) => (
@@ -118,7 +171,7 @@ export function MinimapPanel({
 
         {/* Controls & Guidance */}
         <div className="space-y-3 text-xs text-zinc-400">
-          {/* Capture Source & Scale Presets */}
+          {/* Capture Source & Auto-Fit */}
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5">
               <Monitor size={14} className="text-cyan-400" />
@@ -136,25 +189,60 @@ export function MinimapPanel({
               </select>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1">
-              {SCALE_PRESETS.map((p) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() =>
-                    onUpdateConfig({
-                      minimap_region_left: p.left,
-                      minimap_region_top: p.top,
-                      minimap_region_right: p.right,
-                      minimap_region_bottom: p.bottom,
-                    })
-                  }
-                  className="rounded border border-zinc-800 bg-[#0c1017] px-2 py-1 text-[11px] text-zinc-300 hover:border-cyan-400/40 hover:text-cyan-200"
-                >
-                  {p.label}
-                </button>
-              ))}
+            <button
+              type="button"
+              onClick={() => void handleAutoFit()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-cyan-400/35 bg-cyan-400/10 px-2.5 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-400/20"
+            >
+              <MagicWand size={13} />
+              Auto-Fit from LoL Config
+            </button>
+          </div>
+
+          {/* Scale Presets + Live Square Size Slider */}
+          <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-[#0c1017] p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="mr-1 text-[11px] text-zinc-500">LoL Scale:</span>
+                {SCALE_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => applyLeagueScale(p.scale)}
+                    className="rounded border border-zinc-800 bg-[#090b0f] px-2 py-0.5 font-mono-tabular text-[11px] text-zinc-300 hover:border-cyan-400/40 hover:text-cyan-200"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => applySquareHeight(curBottom - curTop, !isLeftCorner)}
+                className="rounded border border-zinc-800 bg-[#090b0f] px-2 py-0.5 text-[11px] text-zinc-300 hover:border-cyan-400/40"
+              >
+                Corner: {isLeftCorner ? "Bottom-Left" : "Bottom-Right"}
+              </button>
             </div>
+
+            <div className="flex items-center gap-3">
+              <span className="flex shrink-0 items-center gap-1 text-[11px] text-zinc-400">
+                <ArrowsOutSimple size={13} className="text-cyan-400" />
+                Crop Size: <strong className="font-mono-tabular text-zinc-200">{currentHeightPct}%</strong>
+              </span>
+              <input
+                type="range"
+                min={16}
+                max={48}
+                step={0.5}
+                value={currentHeightPct}
+                onChange={(e) => applySquareHeight(Number(e.target.value) / 100)}
+                className="w-full accent-cyan-400"
+              />
+            </div>
+
+            {autoFitNote && (
+              <div className="text-[11px] text-cyan-300">{autoFitNote}</div>
+            )}
           </div>
 
           {/* Live Capture Status */}
@@ -166,23 +254,16 @@ export function MinimapPanel({
 
           <p className="leading-relaxed text-zinc-300">
             <strong className="text-cyan-300">Jungle tracking:</strong> with capture on, RiftComms looks for red enemy
-            icons on your minimap every tick. A yellow ring on the preview means it recognised the enemy jungler; a white
-            ring is another enemy. If the rings don't sit on the icons, adjust the scale preset.
-          </p>
-
-          <p className="leading-relaxed">
-            In <strong className="text-zinc-200">Auto: League Game Window</strong> mode, RiftComms locks directly
-            onto <code className="text-zinc-300">League of Legends (TM) Client</code> via Win32 window capture—even
-            behind your browser on a single monitor—and ignores your desktop when out of game.{" "}
-            <strong className="text-amber-300">Set League Video → Window Mode to Borderless</strong> (Windows blocks
-            OS capture of Exclusive Fullscreen).
+            icons on your minimap every tick. Drag <strong className="text-zinc-100">Crop Size</strong> (or click{" "}
+            <strong className="text-zinc-100">Auto-Fit</strong>) until all 4 borders of your minimap sit cleanly inside
+            the square so marker rings align.
           </p>
 
           <div className="flex items-start gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-[11px] text-emerald-300/90">
             <ShieldCheck size={15} className="mt-0.5 shrink-0" />
             <span>
-              Vanguard-safe: uses official Riot localhost API + standard Windows window/display capture only. Zero
-              memory reading or DirectX hooks.
+              Vanguard-safe: uses official Riot localhost API + standard Windows window/display capture only. Set League
+              Video → Window Mode to <strong>Borderless</strong>.
             </span>
           </div>
         </div>
