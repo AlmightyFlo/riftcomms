@@ -639,7 +639,7 @@ class GeminiShotcaller:
     def _probe_sync(self) -> tuple[str, str]:
         res, used_model = self._generate_safe(
             contents="Reply with OK.",
-            config_kwargs={"max_output_tokens": 64},
+            config_kwargs={"max_output_tokens": 256},
             thinking_level="low",
             allow_failover=True,
         )
@@ -711,27 +711,34 @@ class GeminiShotcaller:
             config_kwargs={
                 "system_instruction": SYSTEM_INSTRUCTION,
                 "temperature": 0.25,
-                "max_output_tokens": 260,
+                # Gemini 3 counts thinking tokens inside max_output_tokens; give ample headroom so JSON never truncates
+                "max_output_tokens": 2048,
                 "response_mime_type": "application/json",
                 "response_schema": StructuredCalloutResult,
             },
             thinking_level="low",
         )
+        parsed = getattr(response, "parsed", None)
+        if isinstance(parsed, StructuredCalloutResult):
+            return parsed, used_model
         raw_text = str(response.text or "").strip()
         return StructuredCalloutResult.model_validate_json(raw_text), used_model
 
-    def _structured_sync(self, system: str, prompt: str, schema: type[BaseModel], max_tokens: int = 600) -> Any:
+    def _structured_sync(self, system: str, prompt: str, schema: type[BaseModel], max_tokens: int = 4096) -> Any:
         response, _used_model = self._generate_safe(
             contents=[prompt],
             config_kwargs={
                 "system_instruction": system,
                 "temperature": 0.3,
-                "max_output_tokens": max_tokens,
+                "max_output_tokens": max(4096, max_tokens),
                 "response_mime_type": "application/json",
                 "response_schema": schema,
             },
-            thinking_level="medium",
+            thinking_level="low",
         )
+        parsed = getattr(response, "parsed", None)
+        if isinstance(parsed, schema):
+            return parsed
         return schema.model_validate_json(str(response.text or "").strip())
 
     async def generate_matchup_prep(self, base: MatchupPrep) -> MatchupPrep:
