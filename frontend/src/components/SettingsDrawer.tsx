@@ -58,7 +58,7 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
   }, [open, config?.has_gemini_key]);
 
   useEffect(() => {
-    if (!config) return;
+    if (!open || !config) return;
     setModel(config.gemini_model);
     setCooldown(config.callout_cooldown_seconds);
     setVoiceEnabled(config.voice_enabled);
@@ -74,7 +74,9 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
     setTop(config.minimap_region_top);
     setRight(config.minimap_region_right);
     setBottom(config.minimap_region_bottom);
-  }, [config, open]);
+    // Hydrate only when opening the drawer so live WS config broadcasts never wipe edits
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   if (!open) return null;
 
@@ -386,7 +388,7 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
                 <span>Left</span>
                 <input
                   type="number"
-                  step="0.005"
+                  step="any"
                   min="0"
                   max="0.95"
                   value={left}
@@ -398,7 +400,7 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
                 <span>Top</span>
                 <input
                   type="number"
-                  step="0.005"
+                  step="any"
                   min="0"
                   max="0.95"
                   value={top}
@@ -410,7 +412,7 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
                 <span>Right</span>
                 <input
                   type="number"
-                  step="0.005"
+                  step="any"
                   min="0.05"
                   max="1"
                   value={right}
@@ -422,7 +424,7 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
                 <span>Bottom</span>
                 <input
                   type="number"
-                  step="0.005"
+                  step="any"
                   min="0.05"
                   max="1"
                   value={bottom}

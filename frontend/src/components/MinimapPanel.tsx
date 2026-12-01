@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowsOutSimple, Eye, EyeSlash, MagicWand, Monitor, ShieldCheck } from "@phosphor-icons/react";
 import type { MinimapMarker, PublicConfig, RuntimeConfigPatch } from "../types";
 
@@ -53,10 +53,25 @@ export function MinimapPanel({
 
   const curLeft = config?.minimap_region_left ?? 0.83;
   const curTop = config?.minimap_region_top ?? 0.698;
-  const curRight = config?.minimap_region_right ?? 0.996;
   const curBottom = config?.minimap_region_bottom ?? 0.994;
   const isLeftCorner = curLeft < 0.2;
-  const currentHeightPct = Math.round(Math.max(0.14, Math.min(0.52, curBottom - curTop)) * 1000) / 10;
+  const syncedHeightPct = Math.round(Math.max(0.16, Math.min(0.48, curBottom - curTop)) * 1000) / 10;
+
+  const [draftHeightPct, setDraftHeightPct] = useState<number>(syncedHeightPct);
+  const draggingRef = useRef(false);
+  const debounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!draggingRef.current) {
+      setDraftHeightPct(syncedHeightPct);
+    }
+  }, [syncedHeightPct]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) window.clearTimeout(debounceRef.current);
+    };
+  }, []);
 
   const applySquareHeight = (heightFrac: number, flippedLeft = isLeftCorner) => {
     const h = Math.max(0.15, Math.min(0.5, heightFrac));
@@ -73,6 +88,24 @@ export function MinimapPanel({
       minimap_region_right: right,
       minimap_region_bottom: bottom,
     });
+  };
+
+  const handleSliderChange = (pct: number) => {
+    draggingRef.current = true;
+    setDraftHeightPct(pct);
+    if (debounceRef.current) window.clearTimeout(debounceRef.current);
+    debounceRef.current = window.setTimeout(() => {
+      applySquareHeight(pct / 100);
+    }, 160);
+  };
+
+  const handleSliderCommit = (pct: number) => {
+    draggingRef.current = false;
+    if (debounceRef.current) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    applySquareHeight(pct / 100);
   };
 
   const applyLeagueScale = (scale: number) => {
@@ -227,15 +260,17 @@ export function MinimapPanel({
             <div className="flex items-center gap-3">
               <span className="flex shrink-0 items-center gap-1 text-[11px] text-zinc-400">
                 <ArrowsOutSimple size={13} className="text-cyan-400" />
-                Crop Size: <strong className="font-mono-tabular text-zinc-200">{currentHeightPct}%</strong>
+                Crop Size: <strong className="font-mono-tabular text-zinc-200">{draftHeightPct}%</strong>
               </span>
               <input
                 type="range"
                 min={16}
                 max={48}
                 step={0.5}
-                value={currentHeightPct}
-                onChange={(e) => applySquareHeight(Number(e.target.value) / 100)}
+                value={draftHeightPct}
+                onChange={(e) => handleSliderChange(Number(e.target.value))}
+                onPointerUp={(e) => handleSliderCommit(Number((e.target as HTMLInputElement).value))}
+                onKeyUp={(e) => handleSliderCommit(Number((e.target as HTMLInputElement).value))}
                 className="w-full accent-cyan-400"
               />
             </div>
