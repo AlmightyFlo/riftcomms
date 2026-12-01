@@ -14,7 +14,11 @@ def test_health_and_config_endpoints():
 
         cfg = client.get("/api/config")
         assert cfg.status_code == 200
-        assert cfg.json()["gemini_model"] == "gemini-2.5-flash"
+        assert cfg.json()["gemini_model"] == "gemini-3.8-flash"
+
+        models = client.get("/api/models")
+        assert models.status_code == 200
+        assert any(m["id"] == "gemini-3.8-flash" for m in models.json())
 
 
 def test_simulator_switch_and_ask_coach():

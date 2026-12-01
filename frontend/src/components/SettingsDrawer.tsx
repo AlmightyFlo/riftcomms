@@ -9,10 +9,11 @@ interface SettingsDrawerProps {
   onSave: (patch: RuntimeConfigPatch) => Promise<PublicConfig | null>;
 }
 
-const GEMINI_MODELS = [
-  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (Recommended — fastest multimodal)" },
-  { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite (Ultra-low cost)" },
-  { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Deeper macro reasoning)" },
+const DEFAULT_GEMINI_MODELS = [
+  { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash (Recommended — fastest frontier multimodal)" },
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (Ultra-low cost & throughput)" },
+  { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash (Balanced multimodal)" },
+  { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview (Deepest macro reasoning)" },
 ];
 
 const TTS_VOICES = [
@@ -24,7 +25,8 @@ const TTS_VOICES = [
 
 export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawerProps) {
   const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState("gemini-2.5-flash");
+  const [model, setModel] = useState("gemini-3.8-flash");
+  const [availableModels, setAvailableModels] = useState(DEFAULT_GEMINI_MODELS);
   const [cooldown, setCooldown] = useState(18);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [ttsVoice, setTtsVoice] = useState("en-US-GuyNeural");
@@ -35,6 +37,18 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
   const [right, setRight] = useState(0.995);
   const [bottom, setBottom] = useState(0.995);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    fetch("/api/models")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data) && data.length > 0) {
+          setAvailableModels(data);
+        }
+      })
+      .catch(() => {});
+  }, [open, config?.has_gemini_key]);
 
   useEffect(() => {
     if (!config) return;
@@ -132,20 +146,26 @@ export function SettingsDrawer({ open, config, onClose, onSave }: SettingsDrawer
             </p>
           </div>
 
-          {/* Model Selector */}
+          {/* Model Selector (supports live fetched list or custom model ID) */}
           <div className="space-y-1.5">
             <label className="block font-medium text-zinc-200">Gemini Model</label>
-            <select
+            <input
+              list="gemini-model-options"
               value={model}
               onChange={(e) => setModel(e.target.value)}
-              className="w-full rounded-lg border border-zinc-800 bg-[#090b0f] px-3 py-2 text-zinc-100 outline-none focus:border-cyan-400/50"
-            >
-              {GEMINI_MODELS.map((m) => (
+              placeholder="gemini-3.8-flash"
+              className="w-full rounded-lg border border-zinc-800 bg-[#090b0f] px-3 py-2 font-mono-tabular text-zinc-100 outline-none focus:border-cyan-400/50"
+            />
+            <datalist id="gemini-model-options">
+              {availableModels.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}
                 </option>
               ))}
-            </select>
+            </datalist>
+            <p className="text-[11px] text-zinc-500">
+              Pick from live models or type any Gemini model ID (auto-refreshes when an API key is active).
+            </p>
           </div>
 
           {/* Playstyle */}

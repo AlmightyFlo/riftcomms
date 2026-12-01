@@ -59,7 +59,7 @@ export function MinimapPanel({
         <div className="space-y-2 text-xs text-zinc-400">
           <p className="leading-relaxed">
             When enabled, RiftComms crops only the bottom-right minimap region via standard Windows
-            display capture and attaches it to Gemini 2.5 Flash prompts so callouts reflect real side-lane
+            display capture and attaches it to Gemini 3.8 Flash prompts so callouts reflect real side-lane
             wave states and visible rotations.
           </p>
           <div className="flex items-start gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-[11px] text-emerald-300/90">

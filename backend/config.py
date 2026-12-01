@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     )
 
     gemini_api_key: str = Field(default="")
-    gemini_model: str = Field(default="gemini-2.5-flash")
+    gemini_model: str = Field(default="gemini-3.8-flash")
 
     host: str = Field(default="127.0.0.1")
     port: int = Field(default=8765)

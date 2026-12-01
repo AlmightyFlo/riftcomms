@@ -1,20 +1,21 @@
 # RiftComms — Real-Time AI League of Legends Macro Shotcaller
 
-RiftComms is a real-time, audio-first League of Legends macro coach and tactical companion dashboard. It watches live game telemetry via Riot's official local **Live Client Data API** (plus optional OS-level minimap capture), detects high-value macro windows deterministically, and voices crisp, Challenger-style rotation callouts through **Google Gemini 2.5 Flash**.
+RiftComms is a real-time, audio-first League of Legends macro coach and tactical companion dashboard. It watches live game telemetry via Riot's official local **Live Client Data API** (plus optional OS-level minimap capture), detects high-value macro windows deterministically, and voices crisp, Challenger-style rotation callouts through **Google Gemini 3.8 Flash**.
 
 > **Built-in Match Simulator included:** You can test live objective timers, macro callouts, and voice Q&A immediately without launching League of Legends.
 
 ---
 
-## Why Google Gemini 2.5 Flash is the Best AI Provider Here
+## Why Google Gemini 3.8 Flash is the Best AI Provider Here
 
 Real-time League shotcalling has three strict constraints: **low latency (<600 ms)**, **multimodal vision (minimap + JSON telemetry together)**, and **zero local GPU overhead** so your in-game FPS stays untouched.
 
-| Requirement | Why **Gemini 2.5 Flash** (`google-genai`) wins |
+| Requirement | Why **Gemini 3.8 Flash** (`google-genai`) wins |
 | :--- | :--- |
-| **Multimodal speed** | Natively reads compact game-state JSON **and** a cropped minimap JPEG in one call with `thinking_budget=0` for minimal latency. |
+| **Multimodal speed** | Natively reads compact game-state JSON **and** a cropped minimap JPEG in one call with `thinking_level="minimal"` for ultra-low latency. |
 | **Cost per match** | Event-triggered calls (~35–50 calls per 35-minute game) cost under \$0.01 per match—and fit inside Google AI Studio's free tier for personal play. |
 | **Zero FPS drop** | Runs off-device in the cloud while your GPU stays 100% dedicated to League. |
+| **Live model discovery** | Automatically queries `/api/models` with your key (and supports typing any custom model ID) so you can switch models anytime. |
 | **Offline resilience** | Includes a zero-latency deterministic macro fallback engine so objective & tempo callouts still work even without an API key. |
 
 Voice callouts use **Microsoft Edge Neural TTS (`edge-tts`)** streamed in memory (free, natural shotcaller voice, no extra API key) with automatic fallback to the browser Web Speech API.
@@ -40,7 +41,7 @@ Voice callouts use **Microsoft Edge Neural TTS (`edge-tts`)** streamed in memory
                                 │ Only fires on actionable events
                                 ▼
        ┌────────────────────────────────────────────────────┐
-       │      GeminiShotcaller (Gemini 2.5 Flash Vision)    │
+       │      GeminiShotcaller (Gemini 3.8 Flash Vision)    │
        │  • <= 14-word spoken shotcalls / <= 24-word Q&A    │
        │  • Optional minimap JPEG for real wave/roam reads  │
        └────────────────────────┬───────────────────────────┘

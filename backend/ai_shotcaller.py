@@ -141,15 +141,22 @@ def deterministic_fallback_callout(
 
 
 class GeminiShotcaller:
-    """Primary AI provider using Google Gemini 2.5 Flash (multimodal + low-latency).
+    """Primary AI provider using Google Gemini 3.8 Flash (multimodal + low-latency).
 
-    Why Gemini 2.5 Flash:
-    - Native vision + JSON reasoning in one ~350-600ms call (`thinking_budget=0`).
+    Why Gemini 3.8 Flash:
+    - Native vision + JSON reasoning in one low-latency call (`thinking_level="minimal"`).
     - Sub-cent cost per full 35-minute League match + generous free tier.
     - Runs in the cloud so your local GPU stays 100% dedicated to League FPS.
     """
 
-    def __init__(self, api_key: str = "", model: str = "gemini-2.5-flash") -> None:
+    DEFAULT_MODELS = [
+        {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash (Recommended — fastest frontier multimodal)"},
+        {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite (Ultra-low cost & throughput)"},
+        {"id": "gemini-3.6-flash", "label": "Gemini 3.6 Flash (Balanced multimodal)"},
+        {"id": "gemini-3.1-pro-preview", "label": "Gemini 3.1 Pro Preview (Deepest macro reasoning)"},
+    ]
+
+    def __init__(self, api_key: str = "", model: str = "gemini-3.8-flash") -> None:
         self.api_key = api_key.strip()
         self.model = model
         self._client: Any = None
@@ -231,11 +238,17 @@ class GeminiShotcaller:
         if minimap_jpeg:
             contents.append(types.Part.from_bytes(data=minimap_jpeg, mime_type="image/jpeg"))
 
+        # Gemini 3+ uses thinking_level; older 2.5 models use thinking_budget
+        if "2.5" in self.model:
+            thinking_cfg = types.ThinkingConfig(thinking_budget=0)
+        else:
+            thinking_cfg = types.ThinkingConfig(thinking_level="minimal")
+
         config = types.GenerateContentConfig(
             system_instruction=SYSTEM_INSTRUCTION,
             temperature=0.35,
             max_output_tokens=90,
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
+            thinking_config=thinking_cfg,
         )
         response = self._client.models.generate_content(
             model=self.model,
@@ -243,3 +256,30 @@ class GeminiShotcaller:
             config=config,
         )
         return str(response.text or "").strip()
+
+    async def list_models(self) -> list[dict[str, str]]:
+        """Lists live Gemini text/multimodal models from the user's API key if configured."""
+        if not self._client:
+            return list(self.DEFAULT_MODELS)
+        try:
+            return await asyncio.to_thread(self._list_models_sync)
+        except Exception as exc:
+            logger.debug("Could not list live Gemini models (%s); using curated defaults", exc)
+            return list(self.DEFAULT_MODELS)
+
+    def _list_models_sync(self) -> list[dict[str, str]]:
+        results: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for m in self._client.models.list():
+            raw_name = str(getattr(m, "name", "") or "")
+            model_id = raw_name.removeprefix("models/")
+            if not model_id.startswith("gemini-"):
+                continue
+            if any(skip in model_id for skip in ("embedding", "imagen", "veo", "tts", "live", "aqa")):
+                continue
+            if model_id in seen:
+                continue
+            seen.add(model_id)
+            display = str(getattr(m, "display_name", "") or model_id)
+            results.append({"id": model_id, "label": f"{display} ({model_id})"})
+        return results if results else list(self.DEFAULT_MODELS)

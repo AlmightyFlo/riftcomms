@@ -14,7 +14,7 @@ async def test_offline_fallback_proactive_callout():
     raw = sim.get_payload()
     snap = MacroEngine().parse_snapshot(raw, source="simulator")
 
-    shotcaller = GeminiShotcaller(api_key="", model="gemini-2.5-flash")
+    shotcaller = GeminiShotcaller(api_key="", model="gemini-3.8-flash")
     assert shotcaller.is_live_ai_enabled is False
 
     trigger = TriggerEvent(
@@ -39,7 +39,7 @@ async def test_offline_fallback_direct_qa():
     raw = sim.get_payload()
     snap = MacroEngine().parse_snapshot(raw, source="simulator")
 
-    shotcaller = GeminiShotcaller(api_key="", model="gemini-2.5-flash")
+    shotcaller = GeminiShotcaller(api_key="", model="gemini-3.8-flash")
     text, provider, _ = await shotcaller.generate_callout(
         snapshot=snap,
         player_style="aggressive",

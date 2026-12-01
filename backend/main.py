@@ -66,6 +66,11 @@ async def get_config():
     return coach_service.get_public_config()
 
 
+@app.get("/api/models")
+async def list_models() -> list[dict[str, str]]:
+    return await coach_service.shotcaller.list_models()
+
+
 @app.patch("/api/config", response_model=PublicConfig)
 async def patch_config(patch: RuntimeConfigPatch):
     return await coach_service.update_config(patch)
